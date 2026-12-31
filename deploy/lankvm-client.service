@@ -1,0 +1,13 @@
+[Unit]
+Description=lankvm Linux uinput KVM Client
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/lankvm client -config /etc/lankvm/client.yaml
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,7 @@
+// Allow the non-root LanKVM service user to lock/unlock its own graphical session via loginctl.
+polkit.addRule(function(action, subject) {
+    if (action.id == "org.freedesktop.login1.lock-sessions" &&
+        subject.user == "r4dn3t") {
+        return polkit.Result.YES;
+    }
+});

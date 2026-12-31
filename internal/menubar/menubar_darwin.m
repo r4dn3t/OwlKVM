@@ -1,0 +1,239 @@
+//go:build darwin
+
+#import "menubar_darwin.h"
+#import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
+
+static menubar_action_cb g_cb = NULL;
+static NSStatusItem *g_statusItem = nil;
+static NSMenuItem *g_statusMenuItem = nil;
+static NSMenuItem *g_gazeMenuItem = nil;
+static NSMenuItem *g_edgeMenuItem = nil;
+static NSMenuItem *g_owlMenuItem = nil;
+static NSMenuItem *g_loginMenuItem = nil;
+static NSWindow *g_hudWindow = nil;
+static WKWebView *g_webView = nil;
+
+@interface LanKVMMenuDelegate : NSObject <NSApplicationDelegate>
+@end
+
+@implementation LanKVMMenuDelegate
+
+- (void)onToggleGaze:(id)sender    { (void)sender; if (g_cb) g_cb(MB_ACTION_TOGGLE_GAZE); }
+- (void)onToggleEdge:(id)sender    { (void)sender; if (g_cb) g_cb(MB_ACTION_TOGGLE_EDGE); }
+- (void)onToggleOwl:(id)sender     { (void)sender; if (g_cb) g_cb(MB_ACTION_TOGGLE_OWL); }
+- (void)onCalibrate:(id)sender     { (void)sender; if (g_cb) g_cb(MB_ACTION_CALIBRATE); }
+- (void)onOwnerSettings:(id)sender { (void)sender; if (g_cb) g_cb(MB_ACTION_OWNER_SETTINGS); }
+- (void)onClients:(id)sender       { (void)sender; if (g_cb) g_cb(MB_ACTION_CLIENTS); }
+- (void)onLayout:(id)sender        { (void)sender; if (g_cb) g_cb(MB_ACTION_LAYOUT); }
+- (void)onOpenConfig:(id)sender { (void)sender; if (g_cb) g_cb(MB_ACTION_OPEN_CONFIG); }
+- (void)onOpenA11y:(id)sender   { (void)sender; if (g_cb) g_cb(MB_ACTION_OPEN_A11Y); }
+- (void)onOpenCam:(id)sender    { (void)sender; if (g_cb) g_cb(MB_ACTION_OPEN_CAM); }
+- (void)onToggleLogin:(id)sender{ (void)sender; if (g_cb) g_cb(MB_ACTION_TOGGLE_LOGIN); }
+- (void)onQuit:(id)sender       { (void)sender; if (g_cb) g_cb(MB_ACTION_QUIT); }
+
+static NSImage *draw_owl_icon(int eye_dir) {
+    // eye_dir: -1 = left, 0 = center, +1 = right
+    NSSize size = NSMakeSize(18, 18);
+    NSImage *img = [NSImage imageWithSize:size flipped:NO drawingHandler:^BOOL(NSRect dstRect) {
+        (void)dstRect;
+        [[NSColor labelColor] setStroke];
+        [[NSColor labelColor] setFill];
+
+        // Owl head silhouette with subtle ear tufts
+        NSBezierPath *head = [NSBezierPath bezierPath];
+        [head setLineWidth:1.5];
+        [head moveToPoint:NSMakePoint(3.0, 14.5)];
+        [head lineToPoint:NSMakePoint(5.2, 12.6)];
+        [head lineToPoint:NSMakePoint(12.8, 12.6)];
+        [head lineToPoint:NSMakePoint(15.0, 14.5)];
+        [head curveToPoint:NSMakePoint(16.0, 8.2) controlPoint1:NSMakePoint(16.2, 12.5) controlPoint2:NSMakePoint(16.2, 10.2)];
+        [head curveToPoint:NSMakePoint(9.0, 2.0) controlPoint1:NSMakePoint(15.5, 4.2) controlPoint2:NSMakePoint(12.5, 2.0)];
+        [head curveToPoint:NSMakePoint(2.0, 8.2) controlPoint1:NSMakePoint(5.5, 2.0) controlPoint2:NSMakePoint(2.5, 4.2)];
+        [head curveToPoint:NSMakePoint(3.0, 14.5) controlPoint1:NSMakePoint(1.8, 10.2) controlPoint2:NSMakePoint(1.8, 12.5)];
+        [head closePath];
+        [head stroke];
+
+        // Two circular eye rims
+        NSBezierPath *leftEye = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(3.6, 6.4, 4.6, 4.6)];
+        [leftEye setLineWidth:1.3];
+        [leftEye stroke];
+        NSBezierPath *rightEye = [NSBezierPath bezierPathWithOvalInRect:NSMakeRect(9.8, 6.4, 4.6, 4.6)];
+        [rightEye setLineWidth:1.3];
+        [rightEye stroke];
+
+        // Pupils shift left / center / right based on active target!
+        CGFloat dx = (eye_dir < 0) ? -0.9 : (eye_dir > 0 ? 0.9 : 0.0);
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(5.1 + dx, 7.9, 1.8, 1.8)] fill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(11.3 + dx, 7.9, 1.8, 1.8)] fill];
+
+        // Tiny beak triangle
+        NSBezierPath *beak = [NSBezierPath bezierPath];
+        [beak moveToPoint:NSMakePoint(9.0, 4.3)];
+        [beak lineToPoint:NSMakePoint(7.8, 6.1)];
+        [beak lineToPoint:NSMakePoint(10.2, 6.1)];
+        [beak closePath];
+        [beak fill];
+        return YES;
+    }];
+    [img setTemplate:YES];
+    return img;
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)notification {
+    (void)notification;
+    g_statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+    g_statusItem.button.image = draw_owl_icon(0);
+    g_statusItem.button.imagePosition = NSImageLeft;
+    g_statusItem.button.title = @" …";
+
+    NSMenu *menu = [[NSMenu alloc] init];
+
+    g_statusMenuItem = [[NSMenuItem alloc] initWithTitle:@"Status: Connecting..." action:nil keyEquivalent:@""];
+    g_statusMenuItem.enabled = NO;
+    [menu addItem:g_statusMenuItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    g_gazeMenuItem = [[NSMenuItem alloc] initWithTitle:@"Gaze Tracking: OFF" action:@selector(onToggleGaze:) keyEquivalent:@"g"];
+    g_gazeMenuItem.target = self;
+    [menu addItem:g_gazeMenuItem];
+
+    g_edgeMenuItem = [[NSMenuItem alloc] initWithTitle:@"Mouse Edge-Switching: OFF" action:@selector(onToggleEdge:) keyEquivalent:@"e"];
+    g_edgeMenuItem.target = self;
+    [menu addItem:g_edgeMenuItem];
+
+    g_owlMenuItem = [[NSMenuItem alloc] initWithTitle:@"OwlWatch: OFF" action:@selector(onToggleOwl:) keyEquivalent:@"o"];
+    g_owlMenuItem.target = self;
+    [menu addItem:g_owlMenuItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *calItem = [[NSMenuItem alloc] initWithTitle:@"Calibrate Gaze..." action:@selector(onCalibrate:) keyEquivalent:@""];
+    calItem.target = self;
+    [menu addItem:calItem];
+
+    NSMenuItem *ownerItem = [[NSMenuItem alloc] initWithTitle:@"OwlWatch Settings..." action:@selector(onOwnerSettings:) keyEquivalent:@""];
+    ownerItem.target = self;
+    [menu addItem:ownerItem];
+
+    NSMenuItem *clientsItem = [[NSMenuItem alloc] initWithTitle:@"Clients & Shortcuts..." action:@selector(onClients:) keyEquivalent:@""];
+    clientsItem.target = self;
+    [menu addItem:clientsItem];
+
+    NSMenuItem *layoutItem = [[NSMenuItem alloc] initWithTitle:@"Desk Layout & Edges..." action:@selector(onLayout:) keyEquivalent:@""];
+    layoutItem.target = self;
+    [menu addItem:layoutItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *cfgItem = [[NSMenuItem alloc] initWithTitle:@"Open Config (client.yaml)" action:@selector(onOpenConfig:) keyEquivalent:@","];
+    cfgItem.target = self;
+    [menu addItem:cfgItem];
+
+    NSMenuItem *a11yItem = [[NSMenuItem alloc] initWithTitle:@"Open Accessibility Settings" action:@selector(onOpenA11y:) keyEquivalent:@""];
+    a11yItem.target = self;
+    [menu addItem:a11yItem];
+
+    NSMenuItem *camItem = [[NSMenuItem alloc] initWithTitle:@"Open Camera Settings" action:@selector(onOpenCam:) keyEquivalent:@""];
+    camItem.target = self;
+    [menu addItem:camItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    g_loginMenuItem = [[NSMenuItem alloc] initWithTitle:@"Launch at Login" action:@selector(onToggleLogin:) keyEquivalent:@""];
+    g_loginMenuItem.target = self;
+    [menu addItem:g_loginMenuItem];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *quitItem = [[NSMenuItem alloc] initWithTitle:@"Quit LanKVM" action:@selector(onQuit:) keyEquivalent:@"q"];
+    quitItem.target = self;
+    [menu addItem:quitItem];
+
+    g_statusItem.menu = menu;
+}
+
+@end
+
+void menubar_run(menubar_action_cb cb) {
+    @autoreleasepool {
+        g_cb = cb;
+        NSApplication *app = [NSApplication sharedApplication];
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        LanKVMMenuDelegate *delegate = [[LanKVMMenuDelegate alloc] init];
+        [app setDelegate:delegate];
+        [app run];
+    }
+}
+
+void menubar_update(const char *bar_title, const char *status_line, bool gaze_on, bool edge_on, bool owl_on, bool launch_at_login) {
+    NSString *title = bar_title ? [NSString stringWithUTF8String:bar_title] : @"⌨️";
+    NSString *status = status_line ? [NSString stringWithUTF8String:status_line] : @"";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_statusItem && g_statusItem.button) {
+            int eyeDir = 0;
+            if ([title containsString:@"Linux"]) eyeDir = 1;
+            else if ([title containsString:@"Pi"]) eyeDir = -1;
+            g_statusItem.button.image = draw_owl_icon(eyeDir);
+            g_statusItem.button.imagePosition = NSImageLeft;
+            g_statusItem.button.title = title;
+        }
+        if (g_statusMenuItem) {
+            g_statusMenuItem.title = status;
+        }
+        if (g_gazeMenuItem) {
+            g_gazeMenuItem.title = edge_on ? @"Gaze Tracking: PAUSED (Edge ON)" : (gaze_on ? @"Gaze Tracking: ON" : @"Gaze Tracking: OFF");
+            g_gazeMenuItem.state = (gaze_on && !edge_on) ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        if (g_edgeMenuItem) {
+            g_edgeMenuItem.title = edge_on ? @"Mouse Edge-Switching: ON" : @"Mouse Edge-Switching: OFF";
+            g_edgeMenuItem.state = edge_on ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        if (g_owlMenuItem) {
+            g_owlMenuItem.title = owl_on ? @"OwlWatch: ON" : @"OwlWatch: OFF";
+            g_owlMenuItem.state = owl_on ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        if (g_loginMenuItem) {
+            g_loginMenuItem.state = launch_at_login ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+    });
+}
+
+void menubar_open_webview(const char *url_str, const char *title_str) {
+    NSString *urlString = url_str ? [NSString stringWithUTF8String:url_str] : @"";
+    NSString *winTitle = title_str ? [NSString stringWithUTF8String:title_str] : @"LanKVM Gaze Studio";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_hudWindow) {
+            NSRect frame = NSMakeRect(0, 0, 760, 480);
+            NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskResizable;
+            g_hudWindow = [[NSWindow alloc] initWithContentRect:frame
+                                                      styleMask:style
+                                                        backing:NSBackingStoreBuffered
+                                                          defer:NO];
+            g_hudWindow.title = winTitle;
+            g_hudWindow.releasedWhenClosed = NO;
+            g_hudWindow.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+            g_hudWindow.backgroundColor = [NSColor colorWithRed:0.024 green:0.035 blue:0.075 alpha:1.0];
+            [g_hudWindow center];
+
+            WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+            g_webView = [[WKWebView alloc] initWithFrame:g_hudWindow.contentView.bounds configuration:cfg];
+            g_webView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+            [g_hudWindow.contentView addSubview:g_webView];
+        }
+        g_hudWindow.title = winTitle;
+        NSURL *url = [NSURL URLWithString:urlString];
+        if (url) {
+            [g_webView loadRequest:[NSURLRequest requestWithURL:url]];
+        }
+        [NSApp activateIgnoringOtherApps:YES];
+        [g_hudWindow makeKeyAndOrderFront:nil];
+    });
+}
+
+void menubar_quit(void) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [[NSApplication sharedApplication] terminate:nil];
+    });
+}

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key>
+  <string>OwlKVM</string>
+  <key>CFBundleDisplayName</key>
+  <string>OwlKVM</string>
+  <key>CFBundleIdentifier</key>
+  <string>com.owlkvm.app</string>
+  <key>CFBundleVersion</key>
+  <string>0.1.0-beta.1</string>
+  <key>CFBundleShortVersionString</key>
+  <string>0.1.0-beta.1</string>
+  <key>CFBundleExecutable</key>
+  <string>OwlKVM</string>
+  <key>CFBundleIconFile</key>
+  <string>AppIcon</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>LSMinimumSystemVersion</key>
+  <string>12.0</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSCameraUsageDescription</key>
+  <string>OwlKVM uses the MacBook camera locally with Apple Vision for Gaze Studio auto-switching and OwlWatch 3D on-device desk security.</string>
+</dict>
+</plist>

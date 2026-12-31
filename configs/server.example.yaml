@@ -1,0 +1,45 @@
+listen: "0.0.0.0:24800"
+token: "replace-with-shared-secret"
+
+# TLS 1.3 encryption (auto-generates ECDSA P-256 cert/key on first start)
+tls:
+  enabled: true
+  cert_file: "/etc/lankvm/server.crt"
+  key_file: "/etc/lankvm/server.key"
+
+# Input devices to read and grab when controlling the Mac.
+# Globs against /dev/input/by-id/ are stable across reboots.
+devices:
+  - "/dev/input/by-id/*-event-kbd"
+  - "/dev/input/by-id/*-event-mouse"
+
+# Hotkey to toggle between Linux (local) and macOS (remote).
+# Option A: double_tap (default: double-tap Right Ctrl within 400ms)
+hotkey:
+  mode: "double_tap"
+  key: "right_ctrl"
+  window_ms: 400
+
+# Option B: combo (uncomment to use e.g. Ctrl+Alt+S instead)
+# hotkey:
+#   mode: "combo"
+#   keys: ["left_ctrl", "left_alt", "s"]
+
+# Optional server-side client registry (custom Ctrl+Ctrl+[1..9] shortcuts & optional IP pinning)
+clients:
+  local:
+    shortcut: 1
+  mac:
+    shortcut: 2
+  pi:
+    shortcut: 3
+    # ip: "10.10.20.6" # optional: pin by IP (omit for DHCP)
+
+# 2D multi-monitor desk layout & mouse edge-switching (configurable visually from the macOS HUD)
+layout:
+  edge_enabled: false
+  edge_resistance: 35
+
+# Bidirectional Wayland/X11 clipboard sync on switch (requires wl-clipboard or xclip).
+clipboard: true
+clipboard_user: "your-username"

@@ -1,0 +1,19 @@
+[Unit]
+Description=lankvm Linux evdev KVM Server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=r4dn3t
+Group=r4dn3t
+SupplementaryGroups=input
+ExecStart=/usr/local/bin/lankvm server -config /etc/lankvm/server.yaml
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/lankvm /tmp
+
+[Install]
+WantedBy=multi-user.target

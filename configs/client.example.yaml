@@ -1,0 +1,39 @@
+# Set server to "auto" for mDNS/Bonjour auto-discovery, or an explicit "ip:port"
+server: "auto"
+token: "replace-with-shared-secret"
+discovery: true
+reconnect_ms: 2000
+
+# TLS 1.3 encryption with server certificate fingerprint pinning.
+# Run `lankvm-darwin pair -config ~/.config/lankvm/client.yaml` to pin automatically.
+tls:
+  enabled: true
+  server_fingerprint: ""
+  trust_on_first_use: false
+
+# Mouse & scroll tuning on macOS
+mouse_sensitivity: 1.0
+scroll_speed: 3
+natural_scroll: false
+
+# Modifier mapping:
+#   super_is_cmd: true  -> Linux Super/Win key acts as macOS Command
+#   swap_ctrl_cmd: true -> Linux Ctrl acts as macOS Command (and Super acts as Ctrl)
+super_is_cmd: true
+swap_ctrl_cmd: false
+
+# Bidirectional clipboard sync on switch (pbcopy/pbpaste)
+clipboard: true
+
+# Optional MacBook camera gaze/head-pose auto-switching
+# Run `lankvm-darwin calibrate-gaze -config ~/.config/lankvm/client.yaml` to calibrate & enable!
+gaze:
+  enabled: false
+  fps: 6
+  look_at_mac_ms: 350
+  look_away_ms: 500
+  manual_pause_sec: 10
+  yaw_weight: 1.0
+  pitch_weight: 1.0
+  pupil_weight: 0.6
+  margin: 0.08

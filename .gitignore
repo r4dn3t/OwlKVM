@@ -1,0 +1,20 @@
+# Build outputs & release artifacts
+bin/
+dist/
+*.zip
+*.tar.gz
+*.deb
+*.rpm
+
+# Secrets, certificates & local biometric data
+*.crt
+*.key
+*.pem
+faceprint.bin
+client.yaml
+server.yaml
+
+# OS & editor files
+.DS_Store
+*.swp
+*~

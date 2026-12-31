@@ -1,0 +1,3 @@
+# Allow members of the 'input' group to access evdev and uinput devices without full root.
+KERNEL=="uinput", MODE="0660", GROUP="input", OPTIONS+="static_node=uinput"
+SUBSYSTEM=="input", KERNEL=="event*", MODE="0660", GROUP="input"

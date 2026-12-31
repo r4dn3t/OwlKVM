@@ -1,0 +1,71 @@
+version: 2
+
+project_name: owlkvm
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - id: owlkvm-linux
+    main: ./cmd/lankvm
+    binary: owlkvm
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+
+archives:
+  - id: linux-tar
+    ids:
+      - owlkvm-linux
+    formats:
+      - tar.gz
+    files:
+      - README.md
+      - LICENSE
+      - configs/*.example.yaml
+      - deploy/99-lankvm.rules
+      - deploy/50-lankvm.rules
+      - deploy/lankvm-server.service
+      - deploy/lankvm-client.service
+
+nfpms:
+  - id: owlkvm-pkg
+    ids:
+      - owlkvm-linux
+    package_name: owlkvm
+    vendor: OwlKVM
+    homepage: https://github.com/r4dn3t/OwlKVM
+    maintainer: r4dn3t
+    description: TLS 1.3 LAN KVM for Linux, macOS, and Raspberry Pi with Vision gaze switching, 2D edge crossing, and OwlWatch 3D face guard
+    license: MIT
+    formats:
+      - deb
+      - rpm
+    bindir: /usr/local/bin
+    contents:
+      - src: deploy/99-lankvm.rules
+        dst: /etc/udev/rules.d/99-owlkvm.rules
+      - src: deploy/50-lankvm.rules
+        dst: /etc/polkit-1/rules.d/50-owlkvm.rules
+      - src: deploy/lankvm-server.service
+        dst: /etc/systemd/system/owlkvm-server.service
+      - src: deploy/lankvm-client.service
+        dst: /etc/systemd/system/owlkvm-client.service
+      - src: configs/server.example.yaml
+        dst: /etc/owlkvm/server.yaml.example
+      - src: configs/client.example.yaml
+        dst: /etc/owlkvm/client.yaml.example
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  sort: asc
