@@ -1,6 +1,6 @@
 # 🦉 OwlKVM
 
-> **A fast, native, TLS 1.3 software KVM for Linux (Wayland/COSMIC & X11), macOS, and headless Raspberry Pi TTYs — featuring Apple Vision gaze switching, 2D multi-monitor edge crossing, and OwlWatch 3D on-device desk security.**
+> **A fast, native, TLS 1.3 software KVM & Extended Display suite for Linux (Wayland/COSMIC & X11), macOS, and headless Raspberry Pi TTYs — featuring Apple Vision gaze switching, pixel-exact 2D multi-monitor edge crossing, hardware-accelerated Extended Display over LAN, and OwlWatch 3D on-device desk security.**
 
 [![Release](https://img.shields.io/github/v/release/r4dn3t/OwlKVM?include_prereleases&style=flat-square)](https://github.com/r4dn3t/OwlKVM/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](LICENSE)
@@ -17,7 +17,9 @@ Traditional software KVMs (Barrier, Input-Leap, Synergy) struggle on modern Wayl
 - **Works natively on Wayland (COSMIC, GNOME, KDE), X11, macOS, and headless Linux TTYs** via Linux `evdev`/`uinput` and macOS `CoreGraphics`/`CGEventTap`.
 - **Bidirectional Server/Client:** Run either Linux *or* macOS as the input server controlling any number of Linux, macOS, or Raspberry Pi clients.
 - **👁️ Neural Gaze Studio (macOS):** Uses Apple Vision (`VNDetectFaceLandmarksRequest`) to track continuous head yaw/pitch + pupil offsets and switch screens automatically simply by looking at them — with a futuristic dark-glass live orbital radar HUD.
-- **🖥️ 2D Multi-Monitor Desk Layout & Mouse Edge-Switching:** Auto-detects all attached monitors (`cosmic-randr`, `xrandr`, DRM, `CGDisplayBounds`, framebuffer), lets you drag-and-drop your real desk geometry with magnetic snapping, and smoothly warps the cursor across edges (including real Wayland cursor warping via `/dev/uinput`).
+- **🖥️ 2D Multi-Monitor Desk Layout & Pixel-Exact Wayland Edge-Switching:** Auto-detects all attached monitors (`cosmic-randr`, `xrandr`, DRM, `CGDisplayBounds`, framebuffer), lets you drag-and-drop your real desk geometry with magnetic snapping, uses 1px `zwlr_layer_shell_v1` Wayland edge barriers for zero-drift edge crossing, and smoothly warps the cursor across edges via `/dev/uinput`.
+- **📺 Hardware-Accelerated Extended Display over LAN:** Turn any attached Linux monitor into a native macOS extended display — creates a real `CGVirtualDisplay` with exact physical dimensions, native `(Default)` resolution & HiDPI modes, captures in native NV12 via `ScreenCaptureKit`, encodes with Apple VideoToolbox Low-Latency Rate Control over a dedicated TLS 1.3 video socket, and renders fullscreen pinned to the exact target monitor via NVIDIA NVDEC (`max-display-delay=0`) + GTK3 Wayland.
+- **🦉 Native Linux & macOS Toolbar Menus:** Pure-Go D-Bus `StatusNotifierItem` Owl tray for Pop!_OS COSMIC, GNOME, and KDE alongside the native macOS menu bar app — control Edge-Switching, Gaze Tracking, OwlWatch, Quick Switch, 2D Desk Layout, and Extend Display from either machine.
 - **🦉 OwlWatch (3D Multi-Angle Face Guard):** 100% on-device Apple Vision face recognition (`VNGenerateImageFeaturePrintRequest`). Enroll your face from multiple desk angles (Front, Pop!_OS, Pi) — when you stand up and leave, OwlKVM automatically locks your Mac, locks Linux (`loginctl`), and blanks your Pi TTY. When you return, all displays wake automatically.
 - **🔐 Secure & Zero-Config by Default:** TLS 1.3 with auto-generated ECDSA P-256 certificates, SHA-256 fingerprint pinning (`pair` command), mDNS/Bonjour auto-discovery (`_lankvm._tcp.local`), optional server-side IP pinning, and non-root `systemd` + `udev` hardening.
 - **📋 Rich Clipboard Sync:** Bidirectional UTF-8 text **and** PNG image/screenshot clipboard sync across Wayland (`wl-clipboard`), X11 (`xclip`/`xsel`), and macOS (`NSPasteboard`).
@@ -65,7 +67,7 @@ make build
 ### 2. Linux Server Setup (Pop!_OS / Ubuntu / Fedora / Arch)
 
 ```bash
-sudo install -m 0755 bin/lankvm-linux-amd64 /usr/local/bin/lankvm
+sudo install -m 0755 bin/owlkvm-linux-amd64 /usr/local/bin/lankvm
 sudo mkdir -p /etc/lankvm
 sudo cp configs/server.example.yaml /etc/lankvm/server.yaml
 # Edit /etc/lankvm/server.yaml and set a strong shared `token`
@@ -76,9 +78,10 @@ sudo cp deploy/50-lankvm.rules /etc/polkit-1/rules.d/
 sudo usermod -aG input $USER
 sudo udevadm control --reload-rules && sudo udevadm trigger
 
-# Install & start systemd service
+# Install & start systemd service + native desktop Owl tray
 sudo cp deploy/lankvm-server.service /etc/systemd/system/
 sudo systemctl daemon-reload && sudo systemctl enable --now lankvm-server.service
+cp deploy/owlkvm-tray.desktop ~/.config/autostart/
 ```
 
 ### 3. macOS Client App (`OwlKVM.app`)
@@ -89,7 +92,7 @@ sudo systemctl daemon-reload && sudo systemctl enable --now lankvm-server.servic
    ```bash
    /Applications/OwlKVM.app/Contents/MacOS/OwlKVM pair -config ~/.config/lankvm/client.yaml
    ```
-4. Launch **OwlKVM** from `/Applications/` and grant **Accessibility** (required for input control) and **Camera** (optional, for Gaze Studio & OwlWatch) in *System Settings → Privacy & Security*.
+4. Launch **OwlKVM** from `/Applications/` and grant **Accessibility** (required for input control), **Screen Recording** (optional, for Extended Display), and **Camera** (optional, for Gaze Studio & OwlWatch) in *System Settings → Privacy & Security*.
 
 ### 4. Raspberry Pi / Headless Linux Client
 
@@ -121,6 +124,7 @@ From the **Owl menu bar icon** on macOS, you can open:
 - **OwlWatch Settings…** — 3-step **3D Multi-Angle Face Scan**, **+ Add Current Angle**, away timeout, and Linux auto-unlock toggle.
 - **Clients & Shortcuts…** — Live connected devices, LAN IPs, optional IP pinning, and `Ctrl+Ctrl+[1–9]` slot assignment (saved straight to `server.yaml`).
 - **Desk Layout & Edges…** — Drag-and-drop multi-monitor 2D desk arranger with magnetic snapping and Mouse Edge-Switching toggle.
+- **Extend Display To ▸ `<Device>` ▸ `<Monitor>`** — Instantly extend your macOS desktop onto any remote Linux monitor at its exact native resolution & physical scale (click **⏹ Stop Extending Display** to disconnect).
 
 ---
 
