@@ -63,7 +63,6 @@ func OpenViewer(title string, width, height int, onClose func()) {
 		decoder = "nvh264dec"
 		args = []string{
 			"fdsrc", "!",
-			"video/x-h264,stream-format=byte-stream", "!",
 			"h264parse", "!",
 			"nvh264dec", "!",
 			"cudadownload", "!",
@@ -73,7 +72,6 @@ func OpenViewer(title string, width, height int, onClose func()) {
 	} else {
 		args = []string{
 			"fdsrc", "!",
-			"video/x-h264,stream-format=byte-stream", "!",
 			"h264parse", "!",
 			"decodebin", "!",
 			"videoconvert", "!",
