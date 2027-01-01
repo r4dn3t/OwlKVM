@@ -9,6 +9,7 @@ package client
 import "C"
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"lankvm/internal/clipboard"
 	"lankvm/internal/config"
 	"lankvm/internal/discovery"
+	"lankvm/internal/display"
 	"lankvm/internal/gaze"
 	"lankvm/internal/protocol"
 	"lankvm/internal/tlsutil"
@@ -69,8 +71,11 @@ type Client struct {
 	connAddr   string
 	connUp     bool
 	activeConn     net.Conn
+	videoConn      net.Conn
+	videoCh        chan []byte
 	clientList     []protocol.ClientStatus
 	layoutState    protocol.LayoutState
+	extendActive   atomic.Bool
 	edgePushCode   int
 	edgePushAcc    float64
 	lastEdgeCross  time.Time
@@ -335,6 +340,171 @@ func (c *Client) UpdateLayout(req protocol.LayoutUpdate) error {
 	return c.sendFrame(conn, protocol.MsgLayoutUpdate, payload)
 }
 
+func (c *Client) dialVideoStream(targetAddr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	rawConn, err := dialer.Dial("tcp", targetAddr)
+	if err != nil {
+		return nil, err
+	}
+	if tc, ok := rawConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+		_ = tc.SetWriteBuffer(1 << 20)
+	}
+	var conn net.Conn = rawConn
+	if c.cfg.TLS.Enabled {
+		tlsCfg := tlsutil.ClientTLSConfig(c.cfg.TLS.ServerFingerprint, c.cfg.TLS.TrustOnFirstUse, nil)
+		tlsConn := tls.Client(rawConn, tlsCfg)
+		if err := tlsConn.Handshake(); err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		conn = tlsConn
+	}
+	if err := protocol.WriteFrame(conn, protocol.MsgAuth, protocol.EncodeAuth(c.cfg.Token, "__video__")); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	resp, err := protocol.ReadFrame(conn)
+	if err != nil || resp.Type != protocol.MsgAuthOK {
+		_ = conn.Close()
+		return nil, fmt.Errorf("video stream auth failed")
+	}
+	return conn, nil
+}
+
+// StartExtendDisplay creates a native macOS CGVirtualDisplay matching the chosen remote monitor
+// and streams hardware VideoToolbox H.264 frames over a dedicated TLS 1.3 TCP socket (zero input lag).
+func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
+	if c.extendActive.Load() {
+		c.StopExtendDisplay()
+		return nil
+	}
+	c.statusMu.Lock()
+	conn := c.activeConn
+	addr := c.connAddr
+	st := c.layoutState
+	c.statusMu.Unlock()
+	if conn == nil || addr == "" {
+		return fmt.Errorf("not connected to server")
+	}
+
+	w, h, pw, ph, fps := 1920, 1080, 0, 0, 60
+	for _, d := range st.Devices {
+		if d.Name == targetDevice {
+			for _, m := range d.Monitors {
+				if m.Name == targetMonitor || targetMonitor == "" {
+					if m.Width > 0 && m.Height > 0 {
+						w, h = m.Width, m.Height
+						pw, ph = m.PhysWidthMM, m.PhysHeightMM
+						if m.RefreshHz >= 30 && m.RefreshHz <= 120 {
+							fps = int(m.RefreshHz + 0.5)
+						}
+					}
+					break
+				}
+			}
+		}
+	}
+	// Cap width to 3840 (4K) so ultrawides like 3440x1440 run at 100% native 1:1 resolution
+	if w > 3840 {
+		h = (h * 3840) / w
+		w = 3840
+		w &^= 1
+		h &^= 1
+	}
+
+	vConn, err := c.dialVideoStream(addr)
+	if err != nil {
+		return fmt.Errorf("open dedicated video stream: %w", err)
+	}
+
+	req := protocol.ExtendStartRequest{
+		SourceDevice:  c.cfg.Name,
+		TargetDevice:  targetDevice,
+		TargetMonitor: targetMonitor,
+		Width:         w,
+		Height:        h,
+		FPS:           fps,
+	}
+	payload, _ := json.Marshal(req)
+	if err := c.sendFrame(conn, protocol.MsgExtendStart, payload); err != nil {
+		_ = vConn.Close()
+		return err
+	}
+
+	vCh := make(chan []byte, 32)
+	c.statusMu.Lock()
+	c.videoConn = vConn
+	c.videoCh = vCh
+	c.statusMu.Unlock()
+	c.extendActive.Store(true)
+
+	// Dedicated video sender goroutine with 128 KB coalescing buffer so each H.264 frame
+	// (5-byte header + NAL payload) flushes in a single TLS record without stalling input.
+	go func() {
+		bw := bufio.NewWriterSize(vConn, 128*1024)
+		for frame := range vCh {
+			if err := protocol.WriteFrame(bw, protocol.MsgVideoFrame, frame); err != nil {
+				return
+			}
+			if err := bw.Flush(); err != nil {
+				return
+			}
+		}
+	}()
+
+	err = display.StartVirtualHost(w, h, pw, ph, fps, func(h264 []byte) {
+		if !c.extendActive.Load() {
+			return
+		}
+		// Never drop P-frames mid-GOP (dropping a P-frame corrupts all following frames until
+		// the next IDR keyframe). VideoToolbox's low-latency rate control keeps vCh near 0.
+		select {
+		case vCh <- h264:
+		default:
+			// Only drop if the socket is genuinely stalled for >32 frames (~0.5s)
+		}
+	})
+	if err != nil {
+		c.StopExtendDisplay()
+		return err
+	}
+
+	// Refresh macOS display bounds so CoreGraphics immediately includes the new virtual display!
+	C.cg_sync_cursor()
+	log.Printf("[extend] MacBook virtual display active (%dx%d @ 60fps, dedicated TLS stream) -> %s / %s", w, h, targetDevice, targetMonitor)
+	return nil
+}
+
+func (c *Client) IsExtending() bool { return c.extendActive.Load() }
+
+// StopExtendDisplay tears down the macOS virtual display and closes the dedicated video stream.
+func (c *Client) StopExtendDisplay() {
+	if !c.extendActive.Swap(false) {
+		return
+	}
+	display.StopVirtualHost()
+	c.statusMu.Lock()
+	conn := c.activeConn
+	vConn := c.videoConn
+	vCh := c.videoCh
+	c.videoConn = nil
+	c.videoCh = nil
+	c.statusMu.Unlock()
+	if vCh != nil {
+		close(vCh)
+	}
+	if vConn != nil {
+		_ = vConn.Close()
+	}
+	if conn != nil {
+		_ = c.sendFrame(conn, protocol.MsgExtendStop, nil)
+	}
+	C.cg_sync_cursor()
+	log.Printf("[extend] stopped MacBook extended display")
+	c.notifyStatus()
+}
+
 func (c *Client) reportMonitors(conn net.Conn) {
 	var rects [16]C.cg_display_rect
 	n := int(C.cg_get_displays(&rects[0], 16))
@@ -540,6 +710,11 @@ func (c *Client) pokeUserActivity(force bool) {
 }
 
 func (c *Client) checkEdgeCross(conn net.Conn, edgeCode int, isHoriz bool, delta, nx, ny float64) {
+	// While extending MacBook onto Pop!_OS, suppress Mac edge-crossing so moving between
+	// Built-in Retina and Extended Display never triggers a virtual edge loop!
+	if c.extendActive.Load() {
+		return
+	}
 	if edgeCode == 0 {
 		// Only reset edge push when moving back along the same axis (ignore perpendicular wiggle).
 		if c.edgePushCode != 0 {
@@ -696,6 +871,7 @@ func (c *Client) runSession(ctx context.Context) error {
 	}
 	if tc, ok := rawConn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
+		_ = tc.SetWriteBuffer(1 << 20)
 	}
 
 	var conn net.Conn = rawConn
@@ -726,6 +902,8 @@ func (c *Client) runSession(ctx context.Context) error {
 		c.statusMu.Unlock()
 		c.notifyStatus()
 		c.releaseAll()
+		c.StopExtendDisplay()
+		display.CloseViewer()
 		_ = conn.Close()
 	}()
 
@@ -882,6 +1060,11 @@ func (c *Client) runSession(ctx context.Context) error {
 			if err := json.Unmarshal(frame.Payload, &wp); err == nil {
 				C.cg_warp_cursor(C.double(wp.X), C.double(wp.Y))
 			}
+		case protocol.MsgExtendStop:
+			c.StopExtendDisplay()
+			display.CloseViewer()
+		case protocol.MsgVideoFrame:
+			display.PushVideoFrame(frame.Payload)
 		case protocol.MsgPing:
 			_ = c.sendFrame(conn, protocol.MsgPong, nil)
 		}

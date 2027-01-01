@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -24,6 +25,7 @@ import (
 	"lankvm/internal/clipboard"
 	"lankvm/internal/config"
 	"lankvm/internal/discovery"
+	"lankvm/internal/display"
 	"lankvm/internal/layout"
 	"lankvm/internal/protocol"
 	"lankvm/internal/tlsutil"
@@ -1414,6 +1416,30 @@ func (s *Server) handleClient(conn net.Conn) {
 		return
 	}
 
+	// Dedicated low-latency video stream connection (keeps keyboard/mouse TCP socket 100% uncongested!)
+	if clientName == "__video__" {
+		_ = conn.SetReadDeadline(time.Time{})
+		if err := protocol.WriteFrame(conn, protocol.MsgAuthOK, nil); err != nil {
+			_ = conn.Close()
+			return
+		}
+		log.Printf("[extend] dedicated TLS video stream connected from %s", remoteAddr)
+		defer func() {
+			_ = conn.Close()
+			log.Printf("[extend] dedicated TLS video stream closed (%s)", remoteAddr)
+		}()
+		br := bufio.NewReaderSize(conn, 256*1024)
+		for {
+			frame, err := protocol.ReadFrame(br)
+			if err != nil {
+				return
+			}
+			if frame.Type == protocol.MsgVideoFrame {
+				display.PushVideoFrame(frame.Payload)
+			}
+		}
+	}
+
 	// Enforce optional server-side IP pinning & auto-match by pinned IP
 	s.mu.Lock()
 	if entry, ok := s.cfg.Clients[clientName]; ok && entry.IP != "" && entry.IP != remoteIP {
@@ -1472,6 +1498,7 @@ func (s *Server) handleClient(conn net.Conn) {
 		} else {
 			s.broadcastClientList()
 		}
+		display.CloseViewer()
 		_ = conn.Close()
 		log.Printf("client disconnected: %q (%s)", clientName, remoteAddr)
 	}()
@@ -1524,6 +1551,34 @@ func (s *Server) handleClient(conn net.Conn) {
 			s.handleLayoutUpdate(frame.Payload, clientName)
 		case protocol.MsgEdgeCross:
 			s.handleClientEdgeCross(frame.Payload, clientName)
+		case protocol.MsgExtendStart:
+			var req protocol.ExtendStartRequest
+			if err := json.Unmarshal(frame.Payload, &req); err == nil {
+				monX, monY := 0, 0
+				s.mu.Lock()
+				for _, m := range s.localMonitors {
+					if m.Name == req.TargetMonitor {
+						monX, monY = m.X, m.Y
+						break
+					}
+				}
+				s.mu.Unlock()
+				log.Printf("[extend] starting viewer on Linux for %s -> %s (%dx%d @ %d,%d %dfps)",
+					clientName, req.TargetMonitor, req.Width, req.Height, monX, monY, req.FPS)
+				display.OpenViewerOnMonitor(
+					fmt.Sprintf("OwlKVM — %s Extended Display (%s)", strings.ToUpper(clientName), req.TargetMonitor),
+					monX, monY, req.Width, req.Height,
+					func() {
+						log.Printf("[extend] Linux viewer closed; notifying %q to stop virtual display", clientName)
+						_ = rc.send(protocol.MsgExtendStop, nil)
+					},
+				)
+			}
+		case protocol.MsgExtendStop:
+			log.Printf("[extend] stop requested by %q", clientName)
+			display.CloseViewer()
+		case protocol.MsgVideoFrame:
+			display.PushVideoFrame(frame.Payload)
 		case protocol.MsgPing:
 			_ = rc.send(protocol.MsgPong, nil)
 		}

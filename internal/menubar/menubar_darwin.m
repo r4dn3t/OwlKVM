@@ -12,6 +12,7 @@ static NSMenuItem *g_gazeMenuItem = nil;
 static NSMenuItem *g_edgeMenuItem = nil;
 static NSMenuItem *g_owlMenuItem = nil;
 static NSMenu *g_extendMenu = nil;
+static NSMenuItem *g_stopExtendItem = nil;
 static NSMenuItem *g_loginMenuItem = nil;
 static id g_delegate = nil;
 static NSWindow *g_hudWindow = nil;
@@ -29,6 +30,7 @@ static WKWebView *g_webView = nil;
 - (void)onOwnerSettings:(id)sender { (void)sender; if (g_cb) g_cb(MB_ACTION_OWNER_SETTINGS); }
 - (void)onClients:(id)sender       { (void)sender; if (g_cb) g_cb(MB_ACTION_CLIENTS); }
 - (void)onLayout:(id)sender        { (void)sender; if (g_cb) g_cb(MB_ACTION_LAYOUT); }
+- (void)onStopExtend:(id)sender    { (void)sender; if (g_cb) g_cb(MB_ACTION_STOP_EXTEND); }
 - (void)onExtendPick:(NSMenuItem *)sender {
     if (!g_extend_cb) return;
     NSDictionary *info = sender.representedObject;
@@ -144,6 +146,11 @@ static NSImage *draw_owl_icon(int eye_dir) {
     extendRoot.submenu = g_extendMenu;
     [menu addItem:extendRoot];
 
+    g_stopExtendItem = [[NSMenuItem alloc] initWithTitle:@"⏹ Stop Extending Display" action:@selector(onStopExtend:) keyEquivalent:@""];
+    g_stopExtendItem.target = self;
+    g_stopExtendItem.hidden = YES;
+    [menu addItem:g_stopExtendItem];
+
     [menu addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem *cfgItem = [[NSMenuItem alloc] initWithTitle:@"Open Config (client.yaml)" action:@selector(onOpenConfig:) keyEquivalent:@","];
@@ -186,6 +193,16 @@ void menubar_run(menubar_action_cb cb, menubar_extend_cb extend_cb) {
         [app setDelegate:delegate];
         [app run];
     }
+}
+
+void menubar_set_extending(bool active, const char *label) {
+    NSString *lbl = (label && label[0]) ? [NSString stringWithUTF8String:label] : @"⏹ Stop Extending Display";
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (g_stopExtendItem) {
+            g_stopExtendItem.hidden = !active;
+            g_stopExtendItem.title = lbl;
+        }
+    });
 }
 
 void menubar_update_extend_targets(const char *json_str) {

@@ -69,8 +69,9 @@ var (
 	reANSI         = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
 	reCosmicHeader = regexp.MustCompile(`^(\S+)\s+\(enabled\)`)
 	reCosmicPos    = regexp.MustCompile(`Position:\s*(-?\d+)\s*,\s*(-?\d+)`)
+	reCosmicPhys   = regexp.MustCompile(`Physical Size:\s*(\d+)\s*x\s*(\d+)\s*mm`)
 	reCosmicScale  = regexp.MustCompile(`Scale:\s*(\d+)%`)
-	reCosmicMode   = regexp.MustCompile(`(\d+)x(\d+)\s+@.*\(current\)`)
+	reCosmicMode   = regexp.MustCompile(`(\d+)x(\d+)\s+@\s*([\d.]+)\s*Hz.*\(current\)`)
 	reCosmicPrim   = regexp.MustCompile(`Xwayland primary:\s*true`)
 )
 
@@ -107,6 +108,9 @@ func ParseCosmicRandr(text string) []protocol.MonitorRect {
 		if m := reCosmicPos.FindStringSubmatch(line); m != nil {
 			cur.X, _ = strconv.Atoi(m[1])
 			cur.Y, _ = strconv.Atoi(m[2])
+		} else if m := reCosmicPhys.FindStringSubmatch(line); m != nil {
+			cur.PhysWidthMM, _ = strconv.Atoi(m[1])
+			cur.PhysHeightMM, _ = strconv.Atoi(m[2])
 		} else if m := reCosmicScale.FindStringSubmatch(line); m != nil {
 			if v, err := strconv.Atoi(m[1]); err == nil && v > 0 {
 				scale = v
@@ -114,6 +118,7 @@ func ParseCosmicRandr(text string) []protocol.MonitorRect {
 		} else if m := reCosmicMode.FindStringSubmatch(line); m != nil {
 			cur.Width, _ = strconv.Atoi(m[1])
 			cur.Height, _ = strconv.Atoi(m[2])
+			cur.RefreshHz, _ = strconv.ParseFloat(m[3], 64)
 		} else if reCosmicPrim.MatchString(line) {
 			cur.Primary = true
 		}

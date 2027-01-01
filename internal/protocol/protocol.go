@@ -29,16 +29,32 @@ const (
 	MsgEdgeCross    byte = 20
 	MsgWarpCursor   byte = 21
 	MsgOwlToggle    byte = 22
+	MsgExtendStart  byte = 23
+	MsgExtendStop   byte = 24
+	MsgVideoFrame   byte = 25
 )
+
+// ExtendStartRequest initiates an extended display stream from SourceDevice -> TargetDevice/TargetMonitor.
+type ExtendStartRequest struct {
+	SourceDevice  string `json:"source_device"`
+	TargetDevice  string `json:"target_device"`
+	TargetMonitor string `json:"target_monitor"`
+	Width         int    `json:"width"`
+	Height        int    `json:"height"`
+	FPS           int    `json:"fps"`
+}
 
 // MonitorRect describes one physical display attached to a device (in device-local logical pixels).
 type MonitorRect struct {
-	Name    string `yaml:"name,omitempty" json:"name"`
-	X       int    `yaml:"x" json:"x"`
-	Y       int    `yaml:"y" json:"y"`
-	Width   int    `yaml:"width" json:"width"`
-	Height  int    `yaml:"height" json:"height"`
-	Primary bool   `yaml:"primary,omitempty" json:"primary,omitempty"`
+	Name         string  `yaml:"name,omitempty" json:"name"`
+	X            int     `yaml:"x" json:"x"`
+	Y            int     `yaml:"y" json:"y"`
+	Width        int     `yaml:"width" json:"width"`
+	Height       int     `yaml:"height" json:"height"`
+	PhysWidthMM  int     `yaml:"phys_width_mm,omitempty" json:"phys_width_mm,omitempty"`
+	PhysHeightMM int     `yaml:"phys_height_mm,omitempty" json:"phys_height_mm,omitempty"`
+	RefreshHz    float64 `yaml:"refresh_hz,omitempty" json:"refresh_hz,omitempty"`
+	Primary      bool    `yaml:"primary,omitempty" json:"primary,omitempty"`
 }
 
 // DeviceLayoutNode describes a device's 2D position on the virtual desk plus its attached monitors.

@@ -62,11 +62,27 @@ static CGPoint clamp_to_displays(CGPoint pt) {
             return pt;
         }
     }
-    if (pt.x < CGRectGetMinX(g_union_rect)) pt.x = CGRectGetMinX(g_union_rect);
-    if (pt.x > CGRectGetMaxX(g_union_rect) - 1) pt.x = CGRectGetMaxX(g_union_rect) - 1;
-    if (pt.y < CGRectGetMinY(g_union_rect)) pt.y = CGRectGetMinY(g_union_rect);
-    if (pt.y > CGRectGetMaxY(g_union_rect) - 1) pt.y = CGRectGetMaxY(g_union_rect) - 1;
-    return pt;
+    // Project onto the nearest actual display rect so differing display heights
+    // (e.g. 1800x1169 Built-in next to 3440x1440 Extended) never trap the cursor in dead corners.
+    double bestDist = 1e30;
+    CGPoint bestPt = pt;
+    for (uint32_t i = 0; i < g_display_count; i++) {
+        CGRect r = g_displays[i];
+        double cx = pt.x;
+        double cy = pt.y;
+        if (cx < CGRectGetMinX(r)) cx = CGRectGetMinX(r);
+        if (cx > CGRectGetMaxX(r) - 1) cx = CGRectGetMaxX(r) - 1;
+        if (cy < CGRectGetMinY(r)) cy = CGRectGetMinY(r);
+        if (cy > CGRectGetMaxY(r) - 1) cy = CGRectGetMaxY(r) - 1;
+        double dx = pt.x - cx;
+        double dy = pt.y - cy;
+        double d = dx * dx + dy * dy;
+        if (d < bestDist) {
+            bestDist = d;
+            bestPt = CGPointMake(cx, cy);
+        }
+    }
+    return bestPt;
 }
 
 void cg_sync_cursor(void) {

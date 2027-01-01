@@ -13,6 +13,7 @@ type Handlers struct {
 	OnClients       func()
 	OnLayout        func()
 	OnExtendDisplay func(device, monitor string)
+	OnStopExtend    func()
 	OnQuit          func()
 	ConfigPath      string
 	BinaryPath      string
@@ -22,6 +23,7 @@ func IsLaunchAtLoginEnabled() bool { return false }
 func Run(h Handlers)               {}
 func Update(barTitle, statusLine string, gazeOn, edgeOn, owlOn bool) {
 }
+func SetExtending(active bool, label string)                  {}
 func UpdateExtendTargets(devices []protocol.DeviceLayoutNode) {}
 func OpenWebView(url, title string)                           {}
 func Quit()                                                   {}

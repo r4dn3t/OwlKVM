@@ -173,6 +173,9 @@ func main() {
 				}
 			}
 			menubar.UpdateExtendTargets(remoteDevs)
+			if !cli.IsExtending() {
+				menubar.SetExtending(false, "")
+			}
 		})
 
 		hudSrv := gazeui.NewServer(*cfgPath, cli.GetGazeConfig, cli.UpdateGazeConfig, cli.PauseGaze, cli.GetPresenceConfig, cli.UpdatePresenceConfig, cli.GetClients, cli.UpdateClientConfig, cli.GetLayout, cli.UpdateLayout)
@@ -221,9 +224,22 @@ func main() {
 				menubar.OpenWebView(url+"/layout", "LanKVM — 2D Desk Layout & Edges")
 			},
 			OnExtendDisplay: func(device, monitor string) {
-				log.Printf("[extend] requested Extend Display from Mac -> %s / %s (Milestone 2 streaming hook)", device, monitor)
-				msg := fmt.Sprintf("display notification \"Selected %s → %s (Milestone 2 streaming engine coming next!)\" with title \"OwlKVM Extend Display\"", strings.ToUpper(device), monitor)
-				_ = exec.Command("osascript", "-e", msg).Start()
+				if err := cli.StartExtendDisplay(device, monitor); err != nil {
+					log.Printf("[extend] start failed: %v", err)
+					menubar.SetExtending(false, "")
+					msg := fmt.Sprintf("display notification %q with title \"OwlKVM Extend Display\"", err.Error())
+					_ = exec.Command("osascript", "-e", msg).Start()
+					return
+				}
+				devLbl := strings.ToUpper(device)
+				if device == "local" {
+					devLbl = "LINUX"
+				}
+				menubar.SetExtending(true, fmt.Sprintf("⏹ Stop Extending Display (%s · %s)", devLbl, monitor))
+			},
+			OnStopExtend: func() {
+				cli.StopExtendDisplay()
+				menubar.SetExtending(false, "")
 			},
 			OnQuit:     func() { cliCancel() },
 			ConfigPath: *cfgPath,
