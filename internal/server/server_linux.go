@@ -99,6 +99,7 @@ type Server struct {
 	localMonitors  []protocol.MonitorRect
 	clientMonitors map[string][]protocol.MonitorRect
 	warper         *localCursorWarper
+	wlEdges        *waylandEdgeDetector
 	cursorX        float64
 	cursorY        float64
 	lastMouseEv    time.Time
@@ -148,6 +149,7 @@ func New(cfg config.ServerConfig, cfgPath string) (*Server, error) {
 		localMonitors:  localMons,
 		clientMonitors: make(map[string][]protocol.MonitorRect),
 		warper:         newLocalWarper(),
+		wlEdges:        newWaylandEdgeDetector(),
 		cursorX:        float64(lw) / 2,
 		cursorY:        float64(lh) / 2,
 	}, nil
@@ -512,6 +514,84 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 	dt := now.Sub(s.lastMouseEv)
 	s.lastMouseEv = now
 	_ = dt
+
+	// If connected to Wayland compositor (COSMIC/wlroots), use pixel-exact 1px edge barriers
+	// instead of dead-reckoning — eliminates all DPI/acceleration drift completely!
+	if cur == "local" && s.wlEdges.Connected() {
+		edge, lx, ly, active := s.wlEdges.ActiveEdge()
+		if !active {
+			s.edgePushEdge = ""
+			s.edgePushAcc = 0
+			s.mu.Unlock()
+			return false
+		}
+		var push float64
+		switch edge {
+		case "left":
+			if dx < 0 {
+				push = -dx
+			} else if dx > 0 {
+				s.edgePushAcc = 0
+			}
+		case "right":
+			if dx > 0 {
+				push = dx
+			} else if dx < 0 {
+				s.edgePushAcc = 0
+			}
+		case "top":
+			if dy < 0 {
+				push = -dy
+			} else if dy > 0 {
+				s.edgePushAcc = 0
+			}
+		case "bottom":
+			if dy > 0 {
+				push = dy
+			} else if dy < 0 {
+				s.edgePushAcc = 0
+			}
+		}
+		if push <= 0 {
+			s.mu.Unlock()
+			return false
+		}
+		if s.edgePushEdge != edge || now.Sub(s.edgePushLast) > 220*time.Millisecond {
+			s.edgePushEdge = edge
+			s.edgePushAcc = 0
+			s.edgePushStart = now
+		}
+		s.edgePushLast = now
+		s.edgePushAcc += push
+		thresh := float64(s.cfg.Layout.EdgeResistance)
+		if thresh <= 0 {
+			thresh = 45
+		}
+		if s.edgePushAcc < thresh {
+			s.mu.Unlock()
+			return false
+		}
+		st := s.buildLayoutStateLocked()
+		dest, ex, ey, ok := layout.FindNeighbor(st.Devices, cur, edge, lx, ly)
+		if !ok {
+			s.edgePushAcc = 0
+			s.mu.Unlock()
+			return false
+		}
+		s.lastEdgeSwitch = now
+		s.cursorX = ex
+		s.cursorY = ey
+		s.edgePushEdge = ""
+		s.edgePushAcc = 0
+		s.mu.Unlock()
+
+		s.wlEdges.ClearActive()
+		log.Printf("[layout] wayland-exact edge cross %s (%s @ %.0f,%.0f) -> %s at (%.0f, %.0f)", cur, edge, lx, ly, dest, ex, ey)
+		s.switchTarget(dest)
+		s.warpRemoteCursor(dest, ex, ey)
+		return true
+	}
+
 	if cur == "local" {
 		scale := s.cfg.Layout.LocalMouseScale
 		if scale <= 0 {
@@ -1502,6 +1582,11 @@ func (s *Server) Run(ctx context.Context) error {
 
 	go s.watchDevicesLoop(ctx)
 	go s.processEventsLoop(ctx)
+	go s.wlEdges.Run(ctx, func() []protocol.MonitorRect {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.monitorsForLocked("local")
+	})
 
 	log.Printf("lankvm server listening on %s (hotkey: %s)", s.cfg.Listen, s.cfg.Hotkey.Mode)
 	for {
