@@ -24,6 +24,7 @@ import (
 	"lankvm/internal/clipboard"
 	"lankvm/internal/config"
 	"lankvm/internal/discovery"
+	"lankvm/internal/display"
 	"lankvm/internal/layout"
 	"lankvm/internal/protocol"
 	"lankvm/internal/tlsutil"
@@ -1472,6 +1473,7 @@ func (s *Server) handleClient(conn net.Conn) {
 		} else {
 			s.broadcastClientList()
 		}
+		display.CloseViewer()
 		_ = conn.Close()
 		log.Printf("client disconnected: %q (%s)", clientName, remoteAddr)
 	}()
@@ -1524,6 +1526,25 @@ func (s *Server) handleClient(conn net.Conn) {
 			s.handleLayoutUpdate(frame.Payload, clientName)
 		case protocol.MsgEdgeCross:
 			s.handleClientEdgeCross(frame.Payload, clientName)
+		case protocol.MsgExtendStart:
+			var req protocol.ExtendStartRequest
+			if err := json.Unmarshal(frame.Payload, &req); err == nil {
+				log.Printf("[extend] starting viewer on Linux for %s -> %s (%dx%d @ %dfps)",
+					clientName, req.TargetMonitor, req.Width, req.Height, req.FPS)
+				display.OpenViewer(
+					fmt.Sprintf("OwlKVM — %s Extended Display (%s)", strings.ToUpper(clientName), req.TargetMonitor),
+					req.Width, req.Height,
+					func() {
+						log.Printf("[extend] Linux viewer closed; notifying %q to stop virtual display", clientName)
+						_ = rc.send(protocol.MsgExtendStop, nil)
+					},
+				)
+			}
+		case protocol.MsgExtendStop:
+			log.Printf("[extend] stop requested by %q", clientName)
+			display.CloseViewer()
+		case protocol.MsgVideoFrame:
+			display.PushVideoFrame(frame.Payload)
 		case protocol.MsgPing:
 			_ = rc.send(protocol.MsgPong, nil)
 		}

@@ -29,7 +29,20 @@ const (
 	MsgEdgeCross    byte = 20
 	MsgWarpCursor   byte = 21
 	MsgOwlToggle    byte = 22
+	MsgExtendStart  byte = 23
+	MsgExtendStop   byte = 24
+	MsgVideoFrame   byte = 25
 )
+
+// ExtendStartRequest initiates an extended display stream from SourceDevice -> TargetDevice/TargetMonitor.
+type ExtendStartRequest struct {
+	SourceDevice  string `json:"source_device"`
+	TargetDevice  string `json:"target_device"`
+	TargetMonitor string `json:"target_monitor"`
+	Width         int    `json:"width"`
+	Height        int    `json:"height"`
+	FPS           int    `json:"fps"`
+}
 
 // MonitorRect describes one physical display attached to a device (in device-local logical pixels).
 type MonitorRect struct {

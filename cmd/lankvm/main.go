@@ -221,8 +221,13 @@ func main() {
 				menubar.OpenWebView(url+"/layout", "LanKVM — 2D Desk Layout & Edges")
 			},
 			OnExtendDisplay: func(device, monitor string) {
-				log.Printf("[extend] requested Extend Display from Mac -> %s / %s (Milestone 2 streaming hook)", device, monitor)
-				msg := fmt.Sprintf("display notification \"Selected %s → %s (Milestone 2 streaming engine coming next!)\" with title \"OwlKVM Extend Display\"", strings.ToUpper(device), monitor)
+				if err := cli.StartExtendDisplay(device, monitor); err != nil {
+					log.Printf("[extend] start failed: %v", err)
+					msg := fmt.Sprintf("display notification %q with title \"OwlKVM Extend Display\"", err.Error())
+					_ = exec.Command("osascript", "-e", msg).Start()
+					return
+				}
+				msg := fmt.Sprintf("display notification \"Extending MacBook -> %s (%s). Click again or close viewer to stop.\" with title \"OwlKVM Extend Display\"", strings.ToUpper(device), monitor)
 				_ = exec.Command("osascript", "-e", msg).Start()
 			},
 			OnQuit:     func() { cliCancel() },

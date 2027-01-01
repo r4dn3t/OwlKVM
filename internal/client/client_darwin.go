@@ -25,6 +25,7 @@ import (
 	"lankvm/internal/clipboard"
 	"lankvm/internal/config"
 	"lankvm/internal/discovery"
+	"lankvm/internal/display"
 	"lankvm/internal/gaze"
 	"lankvm/internal/protocol"
 	"lankvm/internal/tlsutil"
@@ -71,6 +72,7 @@ type Client struct {
 	activeConn     net.Conn
 	clientList     []protocol.ClientStatus
 	layoutState    protocol.LayoutState
+	extendActive   atomic.Bool
 	edgePushCode   int
 	edgePushAcc    float64
 	lastEdgeCross  time.Time
@@ -333,6 +335,85 @@ func (c *Client) UpdateLayout(req protocol.LayoutUpdate) error {
 		return err
 	}
 	return c.sendFrame(conn, protocol.MsgLayoutUpdate, payload)
+}
+
+// StartExtendDisplay creates a native macOS CGVirtualDisplay matching the chosen remote monitor
+// and streams hardware VideoToolbox H.264 frames over TLS 1.3 to the remote viewer.
+func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
+	if c.extendActive.Load() {
+		c.StopExtendDisplay()
+		return nil
+	}
+	c.statusMu.Lock()
+	conn := c.activeConn
+	st := c.layoutState
+	c.statusMu.Unlock()
+	if conn == nil {
+		return fmt.Errorf("not connected to server")
+	}
+
+	w, h := 1920, 1080
+	for _, d := range st.Devices {
+		if d.Name == targetDevice {
+			for _, m := range d.Monitors {
+				if m.Name == targetMonitor || targetMonitor == "" {
+					if m.Width > 0 && m.Height > 0 {
+						w, h = m.Width, m.Height
+					}
+					break
+				}
+			}
+		}
+	}
+	// Cap width to 2560 for ultra-smooth 60 FPS LAN streaming on ultrawides
+	if w > 2560 {
+		h = (h * 2560) / w
+		w = 2560
+		w &^= 1
+		h &^= 1
+	}
+
+	req := protocol.ExtendStartRequest{
+		SourceDevice:  c.cfg.Name,
+		TargetDevice:  targetDevice,
+		TargetMonitor: targetMonitor,
+		Width:         w,
+		Height:        h,
+		FPS:           60,
+	}
+	payload, _ := json.Marshal(req)
+	if err := c.sendFrame(conn, protocol.MsgExtendStart, payload); err != nil {
+		return err
+	}
+
+	err := display.StartVirtualHost(w, h, 60, func(h264 []byte) {
+		if !c.extendActive.Load() {
+			return
+		}
+		_ = c.sendFrame(conn, protocol.MsgVideoFrame, h264)
+	})
+	if err != nil {
+		_ = c.sendFrame(conn, protocol.MsgExtendStop, nil)
+		return err
+	}
+	c.extendActive.Store(true)
+	log.Printf("[extend] MacBook virtual display active (%dx%d @ 60fps) -> %s / %s", w, h, targetDevice, targetMonitor)
+	return nil
+}
+
+// StopExtendDisplay tears down the macOS virtual display and notifies the remote viewer.
+func (c *Client) StopExtendDisplay() {
+	if !c.extendActive.Swap(false) {
+		return
+	}
+	display.StopVirtualHost()
+	c.statusMu.Lock()
+	conn := c.activeConn
+	c.statusMu.Unlock()
+	if conn != nil {
+		_ = c.sendFrame(conn, protocol.MsgExtendStop, nil)
+	}
+	log.Printf("[extend] stopped MacBook extended display")
 }
 
 func (c *Client) reportMonitors(conn net.Conn) {
@@ -726,6 +807,8 @@ func (c *Client) runSession(ctx context.Context) error {
 		c.statusMu.Unlock()
 		c.notifyStatus()
 		c.releaseAll()
+		c.StopExtendDisplay()
+		display.CloseViewer()
 		_ = conn.Close()
 	}()
 
@@ -882,6 +965,11 @@ func (c *Client) runSession(ctx context.Context) error {
 			if err := json.Unmarshal(frame.Payload, &wp); err == nil {
 				C.cg_warp_cursor(C.double(wp.X), C.double(wp.Y))
 			}
+		case protocol.MsgExtendStop:
+			c.StopExtendDisplay()
+			display.CloseViewer()
+		case protocol.MsgVideoFrame:
+			display.PushVideoFrame(frame.Payload)
 		case protocol.MsgPing:
 			_ = c.sendFrame(conn, protocol.MsgPong, nil)
 		}
