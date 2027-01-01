@@ -101,8 +101,11 @@ type Server struct {
 	warper         *localCursorWarper
 	cursorX        float64
 	cursorY        float64
+	lastMouseEv    time.Time
 	edgePushEdge   string
 	edgePushAcc    float64
+	edgePushStart  time.Time
+	edgePushLast   time.Time
 	lastEdgeSwitch time.Time
 }
 
@@ -125,7 +128,7 @@ func New(cfg config.ServerConfig, cfgPath string) (*Server, error) {
 		cfg.Layout.Devices = make(map[string]config.LayoutDevicePos)
 	}
 	if cfg.Layout.EdgeResistance <= 0 {
-		cfg.Layout.EdgeResistance = 35
+		cfg.Layout.EdgeResistance = 90
 	}
 	localMons := layout.DetectLocalMonitors()
 	lw, lh := layout.BoundingBox(localMons)
@@ -382,7 +385,7 @@ func (s *Server) handleLayoutUpdate(payload []byte, fromClient string) {
 	}
 	s.mu.Lock()
 	s.cfg.Layout.EdgeEnabled = req.EdgeEnabled
-	if req.EdgeResistance >= 5 && req.EdgeResistance <= 200 {
+	if req.EdgeResistance >= 10 && req.EdgeResistance <= 300 {
 		s.cfg.Layout.EdgeResistance = req.EdgeResistance
 	}
 	if s.cfg.Layout.Devices == nil {
@@ -455,9 +458,37 @@ func (s *Server) handleClientEdgeCross(payload []byte, fromClient string) {
 	s.warpRemoteCursor(dest, ex, ey)
 }
 
+// scaleLibinputDelta approximates libinput's adaptive pointer acceleration curve
+// so the server's virtual cursor tracks the real Wayland/COSMIC cursor closely
+// across both slow precision moves and fast flicks across ultrawide monitors.
+func scaleLibinputDelta(delta float64, dt time.Duration) float64 {
+	dtMs := float64(dt.Microseconds()) / 1000.0
+	if dtMs < 1.0 {
+		dtMs = 1.0
+	} else if dtMs > 40.0 {
+		dtMs = 40.0
+	}
+	ad := delta
+	if ad < 0 {
+		ad = -ad
+	}
+	// Speed in counts/ms
+	speed := ad / dtMs
+	gain := 0.65
+	if speed > 0.35 {
+		gain = 0.65 + (speed-0.35)*0.42
+		if gain > 1.85 {
+			gain = 1.85
+		}
+	}
+	return delta * gain
+}
+
 func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
+	now := time.Now()
 	s.mu.Lock()
 	if !s.cfg.Layout.EdgeEnabled || time.Since(s.lastEdgeSwitch) < 350*time.Millisecond {
+		s.lastMouseEv = now
 		s.mu.Unlock()
 		return false
 	}
@@ -465,9 +496,22 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 	// macOS reports its own exact native cursor edge crossings via MsgEdgeCross.
 	// Server tracks virtual cursor for local Linux and non-macOS clients (e.g. Raspberry Pi).
 	if cur != "local" && cur != "pi" {
+		s.lastMouseEv = now
 		s.mu.Unlock()
 		return false
 	}
+
+	dt := now.Sub(s.lastMouseEv)
+	s.lastMouseEv = now
+	if cur == "local" {
+		if dx != 0 {
+			dx = scaleLibinputDelta(dx, dt)
+		}
+		if dy != 0 {
+			dy = scaleLibinputDelta(dy, dt)
+		}
+	}
+
 	mons := s.monitorsForLocked(cur)
 	nx := s.cursorX + dx
 	ny := s.cursorY + dy
@@ -486,10 +530,13 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 		s.mu.Unlock()
 		return false
 	}
-	if s.edgePushEdge != edge {
+	// Reset push accumulator if switching edges or after a brief pause (>160ms).
+	if s.edgePushEdge != edge || now.Sub(s.edgePushLast) > 160*time.Millisecond {
 		s.edgePushEdge = edge
 		s.edgePushAcc = 0
+		s.edgePushStart = now
 	}
+	s.edgePushLast = now
 	if edge == "left" || edge == "right" {
 		if dx < 0 {
 			s.edgePushAcc += -dx
@@ -505,9 +552,10 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 	}
 	thresh := float64(s.cfg.Layout.EdgeResistance)
 	if thresh <= 0 {
-		thresh = 35
+		thresh = 90
 	}
-	if s.edgePushAcc < thresh {
+	// Require BOTH distance resistance AND sustained push dwell (110ms) to prevent accidental mid-screen switches.
+	if s.edgePushAcc < thresh || now.Sub(s.edgePushStart) < 110*time.Millisecond {
 		s.mu.Unlock()
 		return false
 	}
@@ -519,7 +567,7 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 		s.mu.Unlock()
 		return false
 	}
-	s.lastEdgeSwitch = time.Now()
+	s.lastEdgeSwitch = now
 	s.cursorX = ex
 	s.cursorY = ey
 	s.edgePushEdge = ""

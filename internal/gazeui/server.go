@@ -1401,8 +1401,8 @@ const layoutHTML = `<!doctype html>
           <input type="checkbox" id="chkEdge" /> Mouse Edge-Switching
         </label>
         <label>
-          Resistance: <strong id="vRes" style="color:#e2e8f0;">35</strong> px
-          <input id="sRes" type="range" min="10" max="120" step="5" value="35" />
+          Resistance: <strong id="vRes" style="color:#e2e8f0;">90</strong> px
+          <input id="sRes" type="range" min="20" max="260" step="10" value="90" />
         </label>
       </div>
       <div class="toolbar-right">
