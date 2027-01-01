@@ -173,6 +173,9 @@ func main() {
 				}
 			}
 			menubar.UpdateExtendTargets(remoteDevs)
+			if !cli.IsExtending() {
+				menubar.SetExtending(false, "")
+			}
 		})
 
 		hudSrv := gazeui.NewServer(*cfgPath, cli.GetGazeConfig, cli.UpdateGazeConfig, cli.PauseGaze, cli.GetPresenceConfig, cli.UpdatePresenceConfig, cli.GetClients, cli.UpdateClientConfig, cli.GetLayout, cli.UpdateLayout)
@@ -223,12 +226,20 @@ func main() {
 			OnExtendDisplay: func(device, monitor string) {
 				if err := cli.StartExtendDisplay(device, monitor); err != nil {
 					log.Printf("[extend] start failed: %v", err)
+					menubar.SetExtending(false, "")
 					msg := fmt.Sprintf("display notification %q with title \"OwlKVM Extend Display\"", err.Error())
 					_ = exec.Command("osascript", "-e", msg).Start()
 					return
 				}
-				msg := fmt.Sprintf("display notification \"Extending MacBook -> %s (%s). Click again or close viewer to stop.\" with title \"OwlKVM Extend Display\"", strings.ToUpper(device), monitor)
-				_ = exec.Command("osascript", "-e", msg).Start()
+				devLbl := strings.ToUpper(device)
+				if device == "local" {
+					devLbl = "LINUX"
+				}
+				menubar.SetExtending(true, fmt.Sprintf("⏹ Stop Extending Display (%s · %s)", devLbl, monitor))
+			},
+			OnStopExtend: func() {
+				cli.StopExtendDisplay()
+				menubar.SetExtending(false, "")
 			},
 			OnQuit:     func() { cliCancel() },
 			ConfigPath: *cfgPath,

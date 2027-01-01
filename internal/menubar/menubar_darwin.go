@@ -38,6 +38,7 @@ type Handlers struct {
 	OnClients       func()
 	OnLayout        func()
 	OnExtendDisplay func(device, monitor string)
+	OnStopExtend    func()
 	OnQuit          func()
 	ConfigPath      string
 	BinaryPath      string
@@ -136,6 +137,10 @@ func goMenubarActionCallback(actionID C.int) {
 		if h.OnLayout != nil {
 			go h.OnLayout()
 		}
+	case C.MB_ACTION_STOP_EXTEND:
+		if h.OnStopExtend != nil {
+			go h.OnStopExtend()
+		}
 	case C.MB_ACTION_OPEN_CONFIG:
 		go func() { _ = exec.Command("open", h.ConfigPath).Run() }()
 	case C.MB_ACTION_OPEN_A11Y:
@@ -174,6 +179,13 @@ func Update(barTitle, statusLine string, gazeOn, edgeOn, owlOn bool) {
 	defer C.free(unsafe.Pointer(cTitle))
 	defer C.free(unsafe.Pointer(cStatus))
 	C.menubar_update(cTitle, cStatus, C.bool(gazeOn), C.bool(edgeOn), C.bool(owlOn), C.bool(IsLaunchAtLoginEnabled()))
+}
+
+// SetExtending shows or hides the "Stop Extending Display" menu bar button.
+func SetExtending(active bool, label string) {
+	cLbl := C.CString(label)
+	defer C.free(unsafe.Pointer(cLbl))
+	C.menubar_set_extending(C.bool(active), cLbl)
 }
 
 // UpdateExtendTargets refreshes the "Extend Display To -> Device -> Monitor" submenu.

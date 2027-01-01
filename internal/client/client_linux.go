@@ -100,7 +100,8 @@ func (c *Client) UpdateLayout(req protocol.LayoutUpdate) error { return nil }
 func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 	return fmt.Errorf("extend display host not implemented on Linux client")
 }
-func (c *Client) StopExtendDisplay() {}
+func (c *Client) StopExtendDisplay()  {}
+func (c *Client) IsExtending() bool   { return false }
 
 func (c *Client) handleDeskAction(action string) {
 	log.Printf("[presence] desk action on %s: %s", c.cfg.Name, action)

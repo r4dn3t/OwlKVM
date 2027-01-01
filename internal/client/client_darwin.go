@@ -401,6 +401,8 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 	return nil
 }
 
+func (c *Client) IsExtending() bool { return c.extendActive.Load() }
+
 // StopExtendDisplay tears down the macOS virtual display and notifies the remote viewer.
 func (c *Client) StopExtendDisplay() {
 	if !c.extendActive.Swap(false) {
@@ -414,6 +416,7 @@ func (c *Client) StopExtendDisplay() {
 		_ = c.sendFrame(conn, protocol.MsgExtendStop, nil)
 	}
 	log.Printf("[extend] stopped MacBook extended display")
+	c.notifyStatus()
 }
 
 func (c *Client) reportMonitors(conn net.Conn) {

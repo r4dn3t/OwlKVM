@@ -56,24 +56,34 @@ func OpenViewer(title string, width, height int, onClose func()) {
 		return
 	}
 
-	// Prefer NVIDIA RTX NVDEC hardware decoder (`nvh264dec`), fall back to `decodebin`.
+	// Prefer NVIDIA RTX NVDEC hardware decoder (`nvh264dec ! cudadownload`) + native Wayland sink (`waylandsink`).
+	var args []string
 	decoder := "decodebin"
 	if out, err := exec.Command("gst-inspect-1.0", "nvh264dec").CombinedOutput(); err == nil && len(out) > 0 {
 		decoder = "nvh264dec"
-	}
-
-	args := []string{
-		"-q",
-		"fdsrc", "!",
-		"video/x-h264,stream-format=byte-stream", "!",
-		"h264parse", "!",
-		decoder, "!",
-		"videoconvert", "!",
-		"autovideosink", "sync=false",
+		args = []string{
+			"fdsrc", "!",
+			"video/x-h264,stream-format=byte-stream", "!",
+			"h264parse", "!",
+			"nvh264dec", "!",
+			"cudadownload", "!",
+			"videoconvert", "!",
+			"waylandsink", "sync=false",
+		}
+	} else {
+		args = []string{
+			"fdsrc", "!",
+			"video/x-h264,stream-format=byte-stream", "!",
+			"h264parse", "!",
+			"decodebin", "!",
+			"videoconvert", "!",
+			"waylandsink", "sync=false",
+		}
 	}
 
 	cmd := exec.Command(gstPath, args...)
 	cmd.Env = waylandSessionEnv()
+	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		log.Printf("[display] viewer pipe error: %v", err)
