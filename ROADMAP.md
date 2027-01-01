@@ -31,4 +31,4 @@ A step-by-step checklist to turn `lankvm` into a polished, secure, open-source L
 
 ## Phase 6 — Open-Source Launch
 - [x] **Branding, license, and docs:** Rebranded to **OwlKVM**, added MIT `LICENSE`, architecture diagram, setup guides, and troubleshooting docs in `README.md`.
-- [x] **Beta release (`v0.1.0-beta.1`):** Published initial beta release on GitHub (`r4dn3t/OwlKVM`) with CI & GoReleaser automation.
+- [x] **Beta release (`v0.1.0-beta.2`):** Published beta release on GitHub (`r4dn3t/OwlKVM`) with pixel-exact Wayland `zwlr_layer_shell_v1` edge barriers, CI, and GoReleaser automation.

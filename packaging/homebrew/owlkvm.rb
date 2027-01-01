@@ -1,5 +1,5 @@
 cask "owlkvm" do
-  version "0.1.0-beta.1"
+  version "0.1.0-beta.2"
   sha256 :no_check
 
   url "https://github.com/r4dn3t/OwlKVM/releases/download/v#{version}/OwlKVM-darwin-arm64.zip"
