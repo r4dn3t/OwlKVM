@@ -46,41 +46,153 @@ func StartVirtualHost(width, height, physWMM, physHMM, fps int, frameHandler fun
 
 func StopVirtualHost() {}
 
-// OpenViewer launches a hardware-accelerated GStreamer NVDEC (RTX) / fallback H.264 viewer on Pop!_OS Wayland.
+const gtkMonitorViewerScript = `
+import os, sys, signal
+import gi
+gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
+gi.require_version("Gst", "1.0")
+from gi.repository import Gtk, Gdk, Gst, GLib
+
+Gst.init(None)
+
+title = sys.argv[1]
+target_x = int(sys.argv[2])
+target_y = int(sys.argv[3])
+target_w = int(sys.argv[4])
+target_h = int(sys.argv[5])
+pipeline_desc = sys.argv[6]
+
+pipe = Gst.parse_launch(pipeline_desc)
+sink = pipe.get_by_name("vsink")
+widget = sink.props.widget
+
+win = Gtk.Window(title=title)
+win.set_decorated(False)
+css = Gtk.CssProvider()
+css.load_from_data(b"window { background-color: #000000; }")
+win.get_style_context().add_provider(css, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+win.add(widget)
+
+# Find the exact monitor matching (target_x, target_y, target_w, target_h)
+display = Gdk.Display.get_default()
+screen = win.get_screen()
+best_idx = -1
+best_dist = 10**12
+if display:
+    n = display.get_n_monitors()
+    for i in range(n):
+        m = display.get_monitor(i)
+        g = m.get_geometry()
+        if g.x == target_x and g.y == target_y:
+            best_idx = i
+            break
+        dist = abs(g.x - target_x) + abs(g.y - target_y) + abs(g.width - target_w) + abs(g.height - target_h)
+        if dist < best_dist:
+            best_dist = dist
+            best_idx = i
+
+def on_quit(*_):
+    try:
+        pipe.set_state(Gst.State.NULL)
+    except Exception:
+        pass
+    Gtk.main_quit()
+
+win.connect("destroy", on_quit)
+signal.signal(signal.SIGTERM, lambda *_: GLib.idle_add(on_quit))
+signal.signal(signal.SIGINT, lambda *_: GLib.idle_add(on_quit))
+
+bus = pipe.get_bus()
+bus.add_signal_watch()
+def on_bus_msg(_bus, msg):
+    if msg.type in (Gst.MessageType.EOS, Gst.MessageType.ERROR):
+        if msg.type == Gst.MessageType.ERROR:
+            err, dbg = msg.parse_error()
+            sys.stderr.write(f"[owlkvm-viewer] GStreamer error: {err} ({dbg})\n")
+            sys.stderr.flush()
+        on_quit()
+bus.connect("message", on_bus_msg)
+
+win.show_all()
+if best_idx >= 0 and screen is not None:
+    win.fullscreen_on_monitor(screen, best_idx)
+else:
+    win.fullscreen()
+
+pipe.set_state(Gst.State.PLAYING)
+Gtk.main()
+`
+
+// OpenViewer launches a hardware-accelerated viewer on the default monitor.
 func OpenViewer(title string, width, height int, onClose func()) {
+	OpenViewerOnMonitor(title, 0, 0, width, height, onClose)
+}
+
+// OpenViewerOnMonitor launches a GPU-accelerated GStreamer NVDEC + OpenGL viewer pinned
+// deterministically to the exact Wayland monitor at (monX, monY, width, height).
+func OpenViewerOnMonitor(title string, monX, monY, width, height int, onClose func()) {
 	CloseViewer()
 
-	gstPath, err := exec.LookPath("gst-launch-1.0")
-	if err != nil {
-		log.Printf("[display] gst-launch-1.0 not found; cannot open Linux viewer")
-		return
-	}
-
-	// Prefer NVIDIA RTX NVDEC hardware decoder (`nvh264dec max-display-delay=0 ! cudadownload`)
-	// + multi-threaded zero-dither `videoconvert` (COSMIC waylandsink negotiates BGRx/RGBA) + `waylandsink`.
-	var args []string
-	decoder := "decodebin"
+	hasNVDEC := false
 	if out, err := exec.Command("gst-inspect-1.0", "nvh264dec").CombinedOutput(); err == nil && len(out) > 0 {
-		decoder = "nvh264dec"
-		args = []string{
-			"fdsrc", "blocksize=65536", "do-timestamp=true", "!",
-			"h264parse", "config-interval=-1", "!",
-			"nvh264dec", "max-display-delay=0", "!",
-			"cudadownload", "!",
-			"videoconvert", "n-threads=6", "dither=none", "!",
-			"waylandsink", "fullscreen=true", "sync=false",
-		}
-	} else {
-		args = []string{
-			"fdsrc", "blocksize=65536", "do-timestamp=true", "!",
-			"h264parse", "config-interval=-1", "!",
-			"decodebin", "!",
-			"videoconvert", "n-threads=6", "dither=none", "!",
-			"waylandsink", "fullscreen=true", "sync=false",
-		}
+		hasNVDEC = true
+	}
+	hasGtkGL := false
+	if out, err := exec.Command("gst-inspect-1.0", "gtkglsink").CombinedOutput(); err == nil && len(out) > 0 {
+		hasGtkGL = true
 	}
 
-	cmd := exec.Command(gstPath, args...)
+	var cmd *exec.Cmd
+	decoder := "decodebin"
+
+	if pyPath, err := exec.LookPath("python3"); err == nil && hasGtkGL {
+		var pipeDesc string
+		if hasNVDEC {
+			decoder = "nvh264dec+gtkglsink"
+			pipeDesc = "fdsrc blocksize=65536 do-timestamp=true ! h264parse config-interval=-1 ! nvh264dec max-display-delay=0 ! cudadownload ! glupload ! glcolorconvert ! gtkglsink name=vsink sync=false"
+		} else {
+			decoder = "decodebin+gtkglsink"
+			pipeDesc = "fdsrc blocksize=65536 do-timestamp=true ! h264parse config-interval=-1 ! decodebin ! glupload ! glcolorconvert ! gtkglsink name=vsink sync=false"
+		}
+		cmd = exec.Command(
+			pyPath, "-c", gtkMonitorViewerScript,
+			title,
+			fmt.Sprintf("%d", monX),
+			fmt.Sprintf("%d", monY),
+			fmt.Sprintf("%d", width),
+			fmt.Sprintf("%d", height),
+			pipeDesc,
+		)
+	} else {
+		gstPath, err := exec.LookPath("gst-launch-1.0")
+		if err != nil {
+			log.Printf("[display] gst-launch-1.0 not found; cannot open Linux viewer")
+			return
+		}
+		var args []string
+		if hasNVDEC {
+			decoder = "nvh264dec+waylandsink"
+			args = []string{
+				"fdsrc", "blocksize=65536", "do-timestamp=true", "!",
+				"h264parse", "config-interval=-1", "!",
+				"nvh264dec", "max-display-delay=0", "!",
+				"cudadownload", "!",
+				"videoconvert", "n-threads=6", "dither=none", "!",
+				"waylandsink", "fullscreen=true", "sync=false",
+			}
+		} else {
+			args = []string{
+				"fdsrc", "blocksize=65536", "do-timestamp=true", "!",
+				"h264parse", "config-interval=-1", "!",
+				"decodebin", "!",
+				"videoconvert", "n-threads=6", "dither=none", "!",
+				"waylandsink", "fullscreen=true", "sync=false",
+			}
+		}
+		cmd = exec.Command(gstPath, args...)
+	}
+
 	cmd.Env = waylandSessionEnv()
 	cmd.Stderr = os.Stderr
 	stdin, err := cmd.StdinPipe()
@@ -98,7 +210,7 @@ func OpenViewer(title string, width, height int, onClose func()) {
 	viewerPipe = stdin
 	viewerMu.Unlock()
 
-	log.Printf("[display] opened Linux hardware viewer (%s, %dx%d) for %q", decoder, width, height, title)
+	log.Printf("[display] opened Linux hardware viewer (%s, %dx%d @ %d,%d) for %q", decoder, width, height, monX, monY, title)
 	go func() {
 		_ = cmd.Wait()
 		viewerMu.Lock()

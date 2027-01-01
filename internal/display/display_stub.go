@@ -8,6 +8,7 @@ func StartVirtualHost(width, height, physWMM, physHMM, fps int, frameHandler fun
 	return fmt.Errorf("extended display not supported on this OS")
 }
 func StopVirtualHost()                                           {}
-func OpenViewer(title string, width, height int, onClose func()) {}
+func OpenViewer(title string, width, height int, onClose func())                         {}
+func OpenViewerOnMonitor(title string, monX, monY, width, height int, onClose func()) {}
 func PushVideoFrame(data []byte)                                 {}
 func CloseViewer()                                               {}

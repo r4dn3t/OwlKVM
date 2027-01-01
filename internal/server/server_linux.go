@@ -1554,11 +1554,20 @@ func (s *Server) handleClient(conn net.Conn) {
 		case protocol.MsgExtendStart:
 			var req protocol.ExtendStartRequest
 			if err := json.Unmarshal(frame.Payload, &req); err == nil {
-				log.Printf("[extend] starting viewer on Linux for %s -> %s (%dx%d @ %dfps)",
-					clientName, req.TargetMonitor, req.Width, req.Height, req.FPS)
-				display.OpenViewer(
+				monX, monY := 0, 0
+				s.mu.Lock()
+				for _, m := range s.localMonitors {
+					if m.Name == req.TargetMonitor {
+						monX, monY = m.X, m.Y
+						break
+					}
+				}
+				s.mu.Unlock()
+				log.Printf("[extend] starting viewer on Linux for %s -> %s (%dx%d @ %d,%d %dfps)",
+					clientName, req.TargetMonitor, req.Width, req.Height, monX, monY, req.FPS)
+				display.OpenViewerOnMonitor(
 					fmt.Sprintf("OwlKVM — %s Extended Display (%s)", strings.ToUpper(clientName), req.TargetMonitor),
-					req.Width, req.Height,
+					monX, monY, req.Width, req.Height,
 					func() {
 						log.Printf("[extend] Linux viewer closed; notifying %q to stop virtual display", clientName)
 						_ = rc.send(protocol.MsgExtendStop, nil)

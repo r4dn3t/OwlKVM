@@ -79,6 +79,12 @@ func StopVirtualHost() {
 
 // OpenViewer opens a hardware-decoded macOS AVSampleBufferDisplayLayer window.
 func OpenViewer(title string, width, height int, onClose func()) {
+	OpenViewerOnMonitor(title, 0, 0, width, height, onClose)
+}
+
+// OpenViewerOnMonitor opens the macOS hardware viewer window.
+func OpenViewerOnMonitor(title string, monX, monY, width, height int, onClose func()) {
+	_, _ = monX, monY
 	mu.Lock()
 	onViewerClose = onClose
 	mu.Unlock()
