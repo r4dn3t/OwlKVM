@@ -1415,6 +1415,29 @@ func (s *Server) handleClient(conn net.Conn) {
 		return
 	}
 
+	// Dedicated low-latency video stream connection (keeps keyboard/mouse TCP socket 100% uncongested!)
+	if clientName == "__video__" {
+		_ = conn.SetReadDeadline(time.Time{})
+		if err := protocol.WriteFrame(conn, protocol.MsgAuthOK, nil); err != nil {
+			_ = conn.Close()
+			return
+		}
+		log.Printf("[extend] dedicated TLS video stream connected from %s", remoteAddr)
+		defer func() {
+			_ = conn.Close()
+			log.Printf("[extend] dedicated TLS video stream closed (%s)", remoteAddr)
+		}()
+		for {
+			frame, err := protocol.ReadFrame(conn)
+			if err != nil {
+				return
+			}
+			if frame.Type == protocol.MsgVideoFrame {
+				display.PushVideoFrame(frame.Payload)
+			}
+		}
+	}
+
 	// Enforce optional server-side IP pinning & auto-match by pinned IP
 	s.mu.Lock()
 	if entry, ok := s.cfg.Clients[clientName]; ok && entry.IP != "" && entry.IP != remoteIP {

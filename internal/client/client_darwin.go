@@ -70,6 +70,8 @@ type Client struct {
 	connAddr   string
 	connUp     bool
 	activeConn     net.Conn
+	videoConn      net.Conn
+	videoCh        chan []byte
 	clientList     []protocol.ClientStatus
 	layoutState    protocol.LayoutState
 	extendActive   atomic.Bool
@@ -337,8 +339,39 @@ func (c *Client) UpdateLayout(req protocol.LayoutUpdate) error {
 	return c.sendFrame(conn, protocol.MsgLayoutUpdate, payload)
 }
 
+func (c *Client) dialVideoStream(targetAddr string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 4 * time.Second}
+	rawConn, err := dialer.Dial("tcp", targetAddr)
+	if err != nil {
+		return nil, err
+	}
+	if tc, ok := rawConn.(*net.TCPConn); ok {
+		_ = tc.SetNoDelay(true)
+	}
+	var conn net.Conn = rawConn
+	if c.cfg.TLS.Enabled {
+		tlsCfg := tlsutil.ClientTLSConfig(c.cfg.TLS.ServerFingerprint, c.cfg.TLS.TrustOnFirstUse, nil)
+		tlsConn := tls.Client(rawConn, tlsCfg)
+		if err := tlsConn.Handshake(); err != nil {
+			_ = rawConn.Close()
+			return nil, err
+		}
+		conn = tlsConn
+	}
+	if err := protocol.WriteFrame(conn, protocol.MsgAuth, protocol.EncodeAuth(c.cfg.Token, "__video__")); err != nil {
+		_ = conn.Close()
+		return nil, err
+	}
+	resp, err := protocol.ReadFrame(conn)
+	if err != nil || resp.Type != protocol.MsgAuthOK {
+		_ = conn.Close()
+		return nil, fmt.Errorf("video stream auth failed")
+	}
+	return conn, nil
+}
+
 // StartExtendDisplay creates a native macOS CGVirtualDisplay matching the chosen remote monitor
-// and streams hardware VideoToolbox H.264 frames over TLS 1.3 to the remote viewer.
+// and streams hardware VideoToolbox H.264 frames over a dedicated TLS 1.3 TCP socket (zero input lag).
 func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 	if c.extendActive.Load() {
 		c.StopExtendDisplay()
@@ -346,9 +379,10 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 	}
 	c.statusMu.Lock()
 	conn := c.activeConn
+	addr := c.connAddr
 	st := c.layoutState
 	c.statusMu.Unlock()
-	if conn == nil {
+	if conn == nil || addr == "" {
 		return fmt.Errorf("not connected to server")
 	}
 
@@ -373,6 +407,11 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 		h &^= 1
 	}
 
+	vConn, err := c.dialVideoStream(addr)
+	if err != nil {
+		return fmt.Errorf("open dedicated video stream: %w", err)
+	}
+
 	req := protocol.ExtendStartRequest{
 		SourceDevice:  c.cfg.Name,
 		TargetDevice:  targetDevice,
@@ -383,27 +422,58 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 	}
 	payload, _ := json.Marshal(req)
 	if err := c.sendFrame(conn, protocol.MsgExtendStart, payload); err != nil {
+		_ = vConn.Close()
 		return err
 	}
 
-	err := display.StartVirtualHost(w, h, 60, func(h264 []byte) {
+	vCh := make(chan []byte, 4)
+	c.statusMu.Lock()
+	c.videoConn = vConn
+	c.videoCh = vCh
+	c.statusMu.Unlock()
+	c.extendActive.Store(true)
+
+	// Dedicated video sender goroutine so video frames NEVER contend with keyboard/mouse input!
+	go func() {
+		for frame := range vCh {
+			if err := protocol.WriteFrame(vConn, protocol.MsgVideoFrame, frame); err != nil {
+				return
+			}
+		}
+	}()
+
+	err = display.StartVirtualHost(w, h, 60, func(h264 []byte) {
 		if !c.extendActive.Load() {
 			return
 		}
-		_ = c.sendFrame(conn, protocol.MsgVideoFrame, h264)
+		select {
+		case vCh <- h264:
+		default:
+			// Drop oldest queued frame if network backs up so latency stays near zero
+			select {
+			case <-vCh:
+			default:
+			}
+			select {
+			case vCh <- h264:
+			default:
+			}
+		}
 	})
 	if err != nil {
-		_ = c.sendFrame(conn, protocol.MsgExtendStop, nil)
+		c.StopExtendDisplay()
 		return err
 	}
-	c.extendActive.Store(true)
-	log.Printf("[extend] MacBook virtual display active (%dx%d @ 60fps) -> %s / %s", w, h, targetDevice, targetMonitor)
+
+	// Refresh macOS display bounds so CoreGraphics immediately includes the new virtual display!
+	C.cg_sync_cursor()
+	log.Printf("[extend] MacBook virtual display active (%dx%d @ 60fps, dedicated TLS stream) -> %s / %s", w, h, targetDevice, targetMonitor)
 	return nil
 }
 
 func (c *Client) IsExtending() bool { return c.extendActive.Load() }
 
-// StopExtendDisplay tears down the macOS virtual display and notifies the remote viewer.
+// StopExtendDisplay tears down the macOS virtual display and closes the dedicated video stream.
 func (c *Client) StopExtendDisplay() {
 	if !c.extendActive.Swap(false) {
 		return
@@ -411,10 +481,21 @@ func (c *Client) StopExtendDisplay() {
 	display.StopVirtualHost()
 	c.statusMu.Lock()
 	conn := c.activeConn
+	vConn := c.videoConn
+	vCh := c.videoCh
+	c.videoConn = nil
+	c.videoCh = nil
 	c.statusMu.Unlock()
+	if vCh != nil {
+		close(vCh)
+	}
+	if vConn != nil {
+		_ = vConn.Close()
+	}
 	if conn != nil {
 		_ = c.sendFrame(conn, protocol.MsgExtendStop, nil)
 	}
+	C.cg_sync_cursor()
 	log.Printf("[extend] stopped MacBook extended display")
 	c.notifyStatus()
 }
@@ -624,6 +705,11 @@ func (c *Client) pokeUserActivity(force bool) {
 }
 
 func (c *Client) checkEdgeCross(conn net.Conn, edgeCode int, isHoriz bool, delta, nx, ny float64) {
+	// While extending MacBook onto Pop!_OS, suppress Mac edge-crossing so moving between
+	// Built-in Retina and Extended Display never triggers a virtual edge loop!
+	if c.extendActive.Load() {
+		return
+	}
 	if edgeCode == 0 {
 		// Only reset edge push when moving back along the same axis (ignore perpendicular wiggle).
 		if c.edgePushCode != 0 {
