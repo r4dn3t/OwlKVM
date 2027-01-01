@@ -9,13 +9,15 @@ package menubar
 #include <stdlib.h>
 
 extern void goMenubarActionCallback(int action_id);
+extern void goMenubarExtendCallback(char *device, char *monitor);
 static void c_menubar_run_bridge(void) {
-    menubar_run(goMenubarActionCallback);
+    menubar_run(goMenubarActionCallback, goMenubarExtendCallback);
 }
 */
 import "C"
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -23,6 +25,8 @@ import (
 	"runtime"
 	"sync"
 	"unsafe"
+
+	"lankvm/internal/protocol"
 )
 
 type Handlers struct {
@@ -33,6 +37,7 @@ type Handlers struct {
 	OnOwnerSettings func()
 	OnClients       func()
 	OnLayout        func()
+	OnExtendDisplay func(device, monitor string)
 	OnQuit          func()
 	ConfigPath      string
 	BinaryPath      string
@@ -82,6 +87,18 @@ func ToggleLaunchAtLogin(binaryPath, configPath string) bool {
 `, binaryPath, configPath)
 	_ = os.WriteFile(plistPath, []byte(plist), 0644)
 	return true
+}
+
+//export goMenubarExtendCallback
+func goMenubarExtendCallback(device *C.char, monitor *C.char) {
+	mu.Lock()
+	h := handlers
+	mu.Unlock()
+	if h.OnExtendDisplay != nil {
+		d := C.GoString(device)
+		m := C.GoString(monitor)
+		go h.OnExtendDisplay(d, m)
+	}
 }
 
 //export goMenubarActionCallback
@@ -157,6 +174,17 @@ func Update(barTitle, statusLine string, gazeOn, edgeOn, owlOn bool) {
 	defer C.free(unsafe.Pointer(cTitle))
 	defer C.free(unsafe.Pointer(cStatus))
 	C.menubar_update(cTitle, cStatus, C.bool(gazeOn), C.bool(edgeOn), C.bool(owlOn), C.bool(IsLaunchAtLoginEnabled()))
+}
+
+// UpdateExtendTargets refreshes the "Extend Display To -> Device -> Monitor" submenu.
+func UpdateExtendTargets(devices []protocol.DeviceLayoutNode) {
+	b, err := json.Marshal(devices)
+	if err != nil {
+		return
+	}
+	cStr := C.CString(string(b))
+	defer C.free(unsafe.Pointer(cStr))
+	C.menubar_update_extend_targets(cStr)
 }
 
 func OpenWebView(url, title string) {

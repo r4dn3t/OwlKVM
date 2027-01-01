@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=OwlKVM Tray
+Comment=OwlKVM toolbar menu for Linux (COSMIC / GNOME / KDE)
+Exec=/usr/local/bin/lankvm tray
+Terminal=false
+Categories=Utility;
+X-GNOME-Autostart-enabled=true

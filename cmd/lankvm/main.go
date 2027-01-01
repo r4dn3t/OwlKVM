@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -21,8 +22,10 @@ import (
 	"lankvm/internal/gazeui"
 	"lankvm/internal/instance"
 	"lankvm/internal/menubar"
+	"lankvm/internal/protocol"
 	"lankvm/internal/server"
 	"lankvm/internal/tlsutil"
+	"lankvm/internal/tray"
 )
 
 func init() {
@@ -109,6 +112,19 @@ func main() {
 			log.Fatalf("client error: %v", err)
 		}
 
+	case "tray":
+		fs := flag.NewFlagSet("tray", flag.ExitOnError)
+		controlAddr := fs.String("control", "127.0.0.1:24801", "local OwlKVM server control API address")
+		_ = fs.Parse(os.Args[2:])
+		lock, err := instance.Acquire("tray")
+		if err != nil {
+			log.Fatalf("owlkvm tray: %v", err)
+		}
+		defer lock.Release()
+		if err := tray.Run(ctx, *controlAddr); err != nil {
+			log.Fatalf("tray error: %v", err)
+		}
+
 	case "menubar":
 		home, _ := os.UserHomeDir()
 		defaultCfg := filepath.Join(home, ".config", "lankvm", "client.yaml")
@@ -149,6 +165,14 @@ func main() {
 				return
 			}
 			menubar.Update(" "+label, fmt.Sprintf("Connected: %s | Active: %s", serverAddr, label), gazeOn, edgeOn, owlOn)
+			// Refresh the "Extend Display To -> Device -> Monitor" submenu from live layout state
+			var remoteDevs []protocol.DeviceLayoutNode
+			for _, d := range cli.GetLayout().Devices {
+				if d.Name != cfg.Name && !(cfg.Name == "" && d.Name == "mac") {
+					remoteDevs = append(remoteDevs, d)
+				}
+			}
+			menubar.UpdateExtendTargets(remoteDevs)
 		})
 
 		hudSrv := gazeui.NewServer(*cfgPath, cli.GetGazeConfig, cli.UpdateGazeConfig, cli.PauseGaze, cli.GetPresenceConfig, cli.UpdatePresenceConfig, cli.GetClients, cli.UpdateClientConfig, cli.GetLayout, cli.UpdateLayout)
@@ -195,6 +219,11 @@ func main() {
 					return
 				}
 				menubar.OpenWebView(url+"/layout", "LanKVM — 2D Desk Layout & Edges")
+			},
+			OnExtendDisplay: func(device, monitor string) {
+				log.Printf("[extend] requested Extend Display from Mac -> %s / %s (Milestone 2 streaming hook)", device, monitor)
+				msg := fmt.Sprintf("display notification \"Selected %s → %s (Milestone 2 streaming engine coming next!)\" with title \"OwlKVM Extend Display\"", strings.ToUpper(device), monitor)
+				_ = exec.Command("osascript", "-e", msg).Start()
 			},
 			OnQuit:     func() { cliCancel() },
 			ConfigPath: *cfgPath,
