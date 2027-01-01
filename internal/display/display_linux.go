@@ -67,7 +67,7 @@ func OpenViewer(title string, width, height int, onClose func()) {
 			"nvh264dec", "!",
 			"cudadownload", "!",
 			"videoconvert", "!",
-			"waylandsink", "sync=false",
+			"waylandsink", "fullscreen=true", "sync=false",
 		}
 	} else {
 		args = []string{
@@ -75,7 +75,7 @@ func OpenViewer(title string, width, height int, onClose func()) {
 			"h264parse", "!",
 			"decodebin", "!",
 			"videoconvert", "!",
-			"waylandsink", "sync=false",
+			"waylandsink", "fullscreen=true", "sync=false",
 		}
 	}
 

@@ -365,10 +365,10 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 			}
 		}
 	}
-	// Cap width to 2560 for ultra-smooth 60 FPS LAN streaming on ultrawides
-	if w > 2560 {
-		h = (h * 2560) / w
-		w = 2560
+	// Cap width to 3840 (4K) so ultrawides like 3440x1440 run at 100% native 1:1 resolution
+	if w > 3840 {
+		h = (h * 3840) / w
+		w = 3840
 		w &^= 1
 		h &^= 1
 	}

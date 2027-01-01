@@ -197,7 +197,7 @@ int display_host_start(int width, int height, int fps, display_frame_cb cb) {
         CFNumberRef keyRef = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &keyInterval);
         VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, keyRef);
         CFRelease(keyRef);
-        int bitrate = 8000000; // 8 Mbps crisp LAN stream
+        int bitrate = 14000000; // 14 Mbps razor-sharp LAN stream (supports 3440x1440@60)
         CFNumberRef brRef = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &bitrate);
         VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_AverageBitRate, brRef);
         CFRelease(brRef);
