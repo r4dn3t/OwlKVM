@@ -210,9 +210,10 @@ func (c *Client) ToggleEdgeSwitching() {
 		res = 35
 	}
 	if err := c.UpdateLayout(protocol.LayoutUpdate{
-		EdgeEnabled:    !st.EdgeEnabled,
-		EdgeResistance: res,
-		Positions:      pos,
+		EdgeEnabled:     !st.EdgeEnabled,
+		EdgeResistance:  res,
+		LocalMouseScale: st.LocalMouseScale,
+		Positions:       pos,
 	}); err != nil {
 		log.Printf("[layout] toggle edge-switching failed: %v", err)
 	}

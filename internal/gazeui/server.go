@@ -1401,8 +1401,12 @@ const layoutHTML = `<!doctype html>
           <input type="checkbox" id="chkEdge" /> Mouse Edge-Switching
         </label>
         <label>
-          Resistance: <strong id="vRes" style="color:#e2e8f0;">90</strong> px
-          <input id="sRes" type="range" min="20" max="260" step="10" value="90" />
+          Resistance: <strong id="vRes" style="color:#e2e8f0;">70</strong> px
+          <input id="sRes" type="range" min="20" max="260" step="10" value="70" />
+        </label>
+        <label>
+          Linux DPI Scale: <strong id="vScale" style="color:#e2e8f0;">0.45</strong>
+          <input id="sScale" type="range" min="0.20" max="1.20" step="0.05" value="0.45" />
         </label>
       </div>
       <div class="toolbar-right">
@@ -1602,6 +1606,7 @@ window.addEventListener('mouseup', () => {
 });
 
 sRes.oninput = (e) => { vRes.textContent = e.target.value; };
+sScale.oninput = (e) => { vScale.textContent = parseFloat(e.target.value).toFixed(2); };
 
 document.getElementById('btnAuto').onclick = () => {
   let curX = 0;
@@ -1628,7 +1633,8 @@ document.getElementById('btnSave').onclick = async () => {
     method: 'POST', headers: {'Content-Type':'application/json'},
     body: JSON.stringify({
       edge_enabled: chkEdge.checked,
-      edge_resistance: parseInt(sRes.value, 10) || 35,
+      edge_resistance: parseInt(sRes.value, 10) || 70,
+      local_mouse_scale: parseFloat(sScale.value) || 0.45,
       positions: posMap
     })
   });
@@ -1655,8 +1661,11 @@ async function pollLayout() {
     if (!initialized && (st.devices || []).length > 0) {
       initialized = true;
       chkEdge.checked = !!st.edge_enabled;
-      sRes.value = st.edge_resistance || 35;
+      sRes.value = st.edge_resistance || 70;
       vRes.textContent = sRes.value;
+      const sc = st.local_mouse_scale || 0.45;
+      sScale.value = sc.toFixed(2);
+      vScale.textContent = sc.toFixed(2);
       fitViewport();
     }
     if (!dragging) draw();

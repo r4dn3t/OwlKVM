@@ -36,9 +36,10 @@ type LayoutDevicePos struct {
 
 // LayoutConfig configures the 2D multi-monitor desk topology and mouse edge-switching.
 type LayoutConfig struct {
-	EdgeEnabled    bool                       `yaml:"edge_enabled" json:"edge_enabled"`
-	EdgeResistance int                        `yaml:"edge_resistance" json:"edge_resistance"`
-	Devices        map[string]LayoutDevicePos `yaml:"devices,omitempty" json:"devices,omitempty"`
+	EdgeEnabled     bool                       `yaml:"edge_enabled" json:"edge_enabled"`
+	EdgeResistance  int                        `yaml:"edge_resistance" json:"edge_resistance"`
+	LocalMouseScale float64                    `yaml:"local_mouse_scale,omitempty" json:"local_mouse_scale,omitempty"`
+	Devices         map[string]LayoutDevicePos `yaml:"devices,omitempty" json:"devices,omitempty"`
 }
 
 // ServerConfig configures the Linux evdev input server.

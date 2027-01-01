@@ -350,12 +350,17 @@ func (s *Server) buildLayoutStateLocked() protocol.LayoutState {
 
 	res := s.cfg.Layout.EdgeResistance
 	if res <= 0 {
-		res = 35
+		res = 70
+	}
+	scale := s.cfg.Layout.LocalMouseScale
+	if scale <= 0 {
+		scale = 0.45
 	}
 	return protocol.LayoutState{
-		EdgeEnabled:    s.cfg.Layout.EdgeEnabled,
-		EdgeResistance: res,
-		Devices:        nodes,
+		EdgeEnabled:     s.cfg.Layout.EdgeEnabled,
+		EdgeResistance:  res,
+		LocalMouseScale: scale,
+		Devices:         nodes,
 	}
 }
 
@@ -387,6 +392,9 @@ func (s *Server) handleLayoutUpdate(payload []byte, fromClient string) {
 	s.cfg.Layout.EdgeEnabled = req.EdgeEnabled
 	if req.EdgeResistance >= 10 && req.EdgeResistance <= 300 {
 		s.cfg.Layout.EdgeResistance = req.EdgeResistance
+	}
+	if req.LocalMouseScale >= 0.15 && req.LocalMouseScale <= 1.50 {
+		s.cfg.Layout.LocalMouseScale = req.LocalMouseScale
 	}
 	if s.cfg.Layout.Devices == nil {
 		s.cfg.Layout.Devices = make(map[string]config.LayoutDevicePos)
@@ -503,13 +511,14 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 
 	dt := now.Sub(s.lastMouseEv)
 	s.lastMouseEv = now
+	_ = dt
 	if cur == "local" {
-		if dx != 0 {
-			dx = scaleLibinputDelta(dx, dt)
+		scale := s.cfg.Layout.LocalMouseScale
+		if scale <= 0 {
+			scale = 0.45
 		}
-		if dy != 0 {
-			dy = scaleLibinputDelta(dy, dt)
-		}
+		dx *= scale
+		dy *= scale
 	}
 
 	mons := s.monitorsForLocked(cur)

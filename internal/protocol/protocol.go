@@ -54,16 +54,18 @@ type DeviceLayoutNode struct {
 
 // LayoutState is broadcast by the server to HUD clients.
 type LayoutState struct {
-	EdgeEnabled    bool               `json:"edge_enabled"`
-	EdgeResistance int                `json:"edge_resistance"`
-	Devices        []DeviceLayoutNode `json:"devices"`
+	EdgeEnabled     bool               `json:"edge_enabled"`
+	EdgeResistance  int                `json:"edge_resistance"`
+	LocalMouseScale float64            `json:"local_mouse_scale"`
+	Devices         []DeviceLayoutNode `json:"devices"`
 }
 
 // LayoutUpdate is sent by the HUD to save updated 2D desk positions and edge-switching settings.
 type LayoutUpdate struct {
-	EdgeEnabled    bool                   `json:"edge_enabled"`
-	EdgeResistance int                    `json:"edge_resistance"`
-	Positions      map[string][2]int      `json:"positions"` // device name -> [x, y]
+	EdgeEnabled     bool              `json:"edge_enabled"`
+	EdgeResistance  int               `json:"edge_resistance"`
+	LocalMouseScale float64           `json:"local_mouse_scale"`
+	Positions       map[string][2]int `json:"positions"` // device name -> [x, y]
 }
 
 // EdgeCrossEvent is sent by a client when the user pushes the mouse past an outer monitor edge.
