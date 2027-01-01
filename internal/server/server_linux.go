@@ -518,8 +518,17 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 	if layout.ContainsPoint(mons, nx, ny) {
 		s.cursorX = nx
 		s.cursorY = ny
-		s.edgePushEdge = ""
-		s.edgePushAcc = 0
+		// Only reset edge push when moving AWAY from the pushed edge (ignore perpendicular Y wiggle on left/right edges, and X wiggle on top/bottom edges).
+		if s.edgePushEdge != "" {
+			movedAway := (s.edgePushEdge == "left" && dx > 0) ||
+				(s.edgePushEdge == "right" && dx < 0) ||
+				(s.edgePushEdge == "top" && dy > 0) ||
+				(s.edgePushEdge == "bottom" && dy < 0)
+			if movedAway {
+				s.edgePushEdge = ""
+				s.edgePushAcc = 0
+			}
+		}
 		s.mu.Unlock()
 		return false
 	}
@@ -530,8 +539,8 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 		s.mu.Unlock()
 		return false
 	}
-	// Reset push accumulator if switching edges or after a brief pause (>160ms).
-	if s.edgePushEdge != edge || now.Sub(s.edgePushLast) > 160*time.Millisecond {
+	// Reset push accumulator if switching edges or after a pause (>220ms).
+	if s.edgePushEdge != edge || now.Sub(s.edgePushLast) > 220*time.Millisecond {
 		s.edgePushEdge = edge
 		s.edgePushAcc = 0
 		s.edgePushStart = now
@@ -552,10 +561,10 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 	}
 	thresh := float64(s.cfg.Layout.EdgeResistance)
 	if thresh <= 0 {
-		thresh = 90
+		thresh = 70
 	}
-	// Require BOTH distance resistance AND sustained push dwell (110ms) to prevent accidental mid-screen switches.
-	if s.edgePushAcc < thresh || now.Sub(s.edgePushStart) < 110*time.Millisecond {
+	// Require BOTH distance resistance AND brief sustained push dwell (60ms).
+	if s.edgePushAcc < thresh || now.Sub(s.edgePushStart) < 60*time.Millisecond {
 		s.mu.Unlock()
 		return false
 	}

@@ -538,10 +538,17 @@ func (c *Client) pokeUserActivity(force bool) {
 	}
 }
 
-func (c *Client) checkEdgeCross(conn net.Conn, edgeCode int, delta, nx, ny float64) {
+func (c *Client) checkEdgeCross(conn net.Conn, edgeCode int, isHoriz bool, delta, nx, ny float64) {
 	if edgeCode == 0 {
-		c.edgePushCode = 0
-		c.edgePushAcc = 0
+		// Only reset edge push when moving back along the same axis (ignore perpendicular wiggle).
+		if c.edgePushCode != 0 {
+			sameAxis := (isHoriz && (c.edgePushCode == 1 || c.edgePushCode == 2)) ||
+				(!isHoriz && (c.edgePushCode == 3 || c.edgePushCode == 4))
+			if sameAxis {
+				c.edgePushCode = 0
+				c.edgePushAcc = 0
+			}
+		}
 		return
 	}
 	c.statusMu.Lock()
@@ -589,7 +596,7 @@ func (c *Client) handleInput(conn net.Conn, ev protocol.InputEvent) {
 			dx := float64(ev.Value) * c.cfg.MouseSensitivity
 			var nx, ny C.double
 			hit := int(C.cg_mouse_move(C.double(dx), 0, C.uint32_t(c.buttonsMask), C.uint64_t(c.currentFlags()), &nx, &ny))
-			c.checkEdgeCross(conn, hit, dx, float64(nx), float64(ny))
+			c.checkEdgeCross(conn, hit, true, dx, float64(nx), float64(ny))
 		case relY:
 			if ev.Value > 4 || ev.Value < -4 {
 				c.lastClickCount = 0
@@ -597,7 +604,7 @@ func (c *Client) handleInput(conn net.Conn, ev protocol.InputEvent) {
 			dy := float64(ev.Value) * c.cfg.MouseSensitivity
 			var nx, ny C.double
 			hit := int(C.cg_mouse_move(0, C.double(dy), C.uint32_t(c.buttonsMask), C.uint64_t(c.currentFlags()), &nx, &ny))
-			c.checkEdgeCross(conn, hit, dy, float64(nx), float64(ny))
+			c.checkEdgeCross(conn, hit, false, dy, float64(nx), float64(ny))
 		case relWheel:
 			dy := ev.Value * int32(c.cfg.ScrollSpeed)
 			if c.cfg.NaturalScroll {
