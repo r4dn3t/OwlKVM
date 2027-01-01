@@ -138,22 +138,22 @@ func OpenViewerOnMonitor(title string, monX, monY, width, height int, onClose fu
 	if out, err := exec.Command("gst-inspect-1.0", "nvh264dec").CombinedOutput(); err == nil && len(out) > 0 {
 		hasNVDEC = true
 	}
-	hasGtkGL := false
-	if out, err := exec.Command("gst-inspect-1.0", "gtkglsink").CombinedOutput(); err == nil && len(out) > 0 {
-		hasGtkGL = true
+	hasGtkSink := false
+	if out, err := exec.Command("gst-inspect-1.0", "gtksink").CombinedOutput(); err == nil && len(out) > 0 {
+		hasGtkSink = true
 	}
 
 	var cmd *exec.Cmd
 	decoder := "decodebin"
 
-	if pyPath, err := exec.LookPath("python3"); err == nil && hasGtkGL {
+	if pyPath, err := exec.LookPath("python3"); err == nil && hasGtkSink {
 		var pipeDesc string
 		if hasNVDEC {
-			decoder = "nvh264dec+gtkglsink"
-			pipeDesc = "fdsrc blocksize=65536 do-timestamp=true ! h264parse config-interval=-1 ! nvh264dec max-display-delay=0 ! cudadownload ! glupload ! glcolorconvert ! gtkglsink name=vsink sync=false"
+			decoder = "nvh264dec+gtksink"
+			pipeDesc = "fdsrc blocksize=65536 do-timestamp=true ! h264parse config-interval=-1 ! nvh264dec max-display-delay=0 ! cudadownload ! videoconvert n-threads=6 dither=none ! gtksink name=vsink sync=false"
 		} else {
-			decoder = "decodebin+gtkglsink"
-			pipeDesc = "fdsrc blocksize=65536 do-timestamp=true ! h264parse config-interval=-1 ! decodebin ! glupload ! glcolorconvert ! gtkglsink name=vsink sync=false"
+			decoder = "decodebin+gtksink"
+			pipeDesc = "fdsrc blocksize=65536 do-timestamp=true ! h264parse config-interval=-1 ! decodebin ! videoconvert n-threads=6 dither=none ! gtksink name=vsink sync=false"
 		}
 		cmd = exec.Command(
 			pyPath, "-c", gtkMonitorViewerScript,
