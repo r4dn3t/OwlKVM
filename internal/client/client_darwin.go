@@ -386,13 +386,17 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 		return fmt.Errorf("not connected to server")
 	}
 
-	w, h := 1920, 1080
+	w, h, pw, ph, fps := 1920, 1080, 0, 0, 60
 	for _, d := range st.Devices {
 		if d.Name == targetDevice {
 			for _, m := range d.Monitors {
 				if m.Name == targetMonitor || targetMonitor == "" {
 					if m.Width > 0 && m.Height > 0 {
 						w, h = m.Width, m.Height
+						pw, ph = m.PhysWidthMM, m.PhysHeightMM
+						if m.RefreshHz >= 30 && m.RefreshHz <= 120 {
+							fps = int(m.RefreshHz + 0.5)
+						}
 					}
 					break
 				}
@@ -418,7 +422,7 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 		TargetMonitor: targetMonitor,
 		Width:         w,
 		Height:        h,
-		FPS:           60,
+		FPS:           fps,
 	}
 	payload, _ := json.Marshal(req)
 	if err := c.sendFrame(conn, protocol.MsgExtendStart, payload); err != nil {
@@ -442,7 +446,7 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 		}
 	}()
 
-	err = display.StartVirtualHost(w, h, 60, func(h264 []byte) {
+	err = display.StartVirtualHost(w, h, pw, ph, fps, func(h264 []byte) {
 		if !c.extendActive.Load() {
 			return
 		}

@@ -4,7 +4,7 @@ package display
 
 import "fmt"
 
-func StartVirtualHost(width, height, fps int, frameHandler func([]byte)) error {
+func StartVirtualHost(width, height, physWMM, physHMM, fps int, frameHandler func([]byte)) error {
 	return fmt.Errorf("extended display not supported on this OS")
 }
 func StopVirtualHost()                                           {}

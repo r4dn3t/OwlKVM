@@ -30,12 +30,15 @@ func NormalizeMonitors(mons []protocol.MonitorRect) []protocol.MonitorRect {
 			h = 1080
 		}
 		out[i] = protocol.MonitorRect{
-			Name:    m.Name,
-			X:       m.X - minX,
-			Y:       m.Y - minY,
-			Width:   w,
-			Height:  h,
-			Primary: m.Primary,
+			Name:         m.Name,
+			X:            m.X - minX,
+			Y:            m.Y - minY,
+			Width:        w,
+			Height:       h,
+			PhysWidthMM:  m.PhysWidthMM,
+			PhysHeightMM: m.PhysHeightMM,
+			RefreshHz:    m.RefreshHz,
+			Primary:      m.Primary,
 		}
 	}
 	return out

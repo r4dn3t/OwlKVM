@@ -11,8 +11,8 @@ package display
 extern void goDisplayFrameCallback(uint8_t *data, int len);
 extern void goDisplayViewerClosedCallback(void);
 
-static int c_display_host_start_bridge(int w, int h, int fps) {
-    return display_host_start(w, h, fps, goDisplayFrameCallback);
+static int c_display_host_start_bridge(int w, int h, int pw, int ph, int fps) {
+    return display_host_start(w, h, pw, ph, fps, goDisplayFrameCallback);
 }
 static void c_display_viewer_open_bridge(const char *title, int w, int h) {
     display_viewer_open(title, w, h, goDisplayViewerClosedCallback);
@@ -54,12 +54,12 @@ func goDisplayViewerClosedCallback() {
 	}
 }
 
-// StartVirtualHost creates a native macOS CGVirtualDisplay and streams hardware H.264 Annex-B frames.
-func StartVirtualHost(width, height, fps int, frameHandler func([]byte)) error {
+// StartVirtualHost creates a native macOS CGVirtualDisplay with exact physical geometry & HiDPI modes.
+func StartVirtualHost(width, height, physWMM, physHMM, fps int, frameHandler func([]byte)) error {
 	mu.Lock()
 	onFrame = frameHandler
 	mu.Unlock()
-	rc := int(C.c_display_host_start_bridge(C.int(width), C.int(height), C.int(fps)))
+	rc := int(C.c_display_host_start_bridge(C.int(width), C.int(height), C.int(physWMM), C.int(physHMM), C.int(fps)))
 	if rc != 0 {
 		mu.Lock()
 		onFrame = nil

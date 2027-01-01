@@ -40,7 +40,7 @@ func waylandSessionEnv() []string {
 }
 
 // StartVirtualHost is currently supported on macOS (CGVirtualDisplay).
-func StartVirtualHost(width, height, fps int, frameHandler func([]byte)) error {
+func StartVirtualHost(width, height, physWMM, physHMM, fps int, frameHandler func([]byte)) error {
 	return fmt.Errorf("virtual display host on Linux requires PipeWire/vkms (supported natively from macOS host right now)")
 }
 

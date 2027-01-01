@@ -110,7 +110,7 @@ static void vt_output_callback(void *outputCallbackRefCon,
     }
 }
 
-static id create_virtual_display(int width, int height, int fps, CGDirectDisplayID *outDisplayID) {
+static id create_virtual_display(int width, int height, int phys_w_mm, int phys_h_mm, int fps, CGDirectDisplayID *outDisplayID) {
     Class descCls = NSClassFromString(@"CGVirtualDisplayDescriptor");
     Class dispCls = NSClassFromString(@"CGVirtualDisplay");
     Class settingsCls = NSClassFromString(@"CGVirtualDisplaySettings");
@@ -119,11 +119,16 @@ static id create_virtual_display(int width, int height, int fps, CGDirectDisplay
         return nil;
     }
 
+    if (phys_w_mm <= 0 || phys_h_mm <= 0) {
+        phys_h_mm = 310;
+        phys_w_mm = (int)((double)phys_h_mm * ((double)width / (double)height));
+    }
+
     id desc = [[descCls alloc] init];
     [desc setValue:@"OwlKVM Extended Display" forKey:@"name"];
     [desc setValue:@(width) forKey:@"maxPixelsWide"];
     [desc setValue:@(height) forKey:@"maxPixelsHigh"];
-    [desc setValue:[NSValue valueWithSize:NSMakeSize(530, 300)] forKey:@"sizeInMillimeters"];
+    [desc setValue:[NSValue valueWithSize:NSMakeSize((CGFloat)phys_w_mm, (CGFloat)phys_h_mm)] forKey:@"sizeInMillimeters"];
     [desc setValue:@(0x1337) forKey:@"vendorID"];
     [desc setValue:@(0x0042) forKey:@"productID"];
     [desc setValue:@(1) forKey:@"serialNum"];
@@ -140,12 +145,27 @@ static id create_virtual_display(int width, int height, int fps, CGDirectDisplay
     }
 
     SEL initModeSel = NSSelectorFromString(@"initWithWidth:height:refreshRate:");
-    id mode = ((id (*)(id, SEL, NSUInteger, NSUInteger, double))objc_msgSend)(
+    NSMutableArray *modes = [NSMutableArray array];
+    // Primary native resolution mode first (macOS treats index 0 as Default!)
+    id nativeMode = ((id (*)(id, SEL, NSUInteger, NSUInteger, double))objc_msgSend)(
         [modeCls alloc], initModeSel, (NSUInteger)width, (NSUInteger)height, (double)fps);
+    if (nativeMode) [modes addObject:nativeMode];
+
+    // Add proportional scaled modes matching the exact monitor aspect ratio
+    double scales[] = {0.85, 0.75};
+    for (int i = 0; i < 2; i++) {
+        int sw = ((int)(width * scales[i])) & ~1;
+        int sh = ((int)(height * scales[i])) & ~1;
+        if (sw >= 1280 && sh >= 720) {
+            id sm = ((id (*)(id, SEL, NSUInteger, NSUInteger, double))objc_msgSend)(
+                [modeCls alloc], initModeSel, (NSUInteger)sw, (NSUInteger)sh, (double)fps);
+            if (sm) [modes addObject:sm];
+        }
+    }
 
     id settings = [[settingsCls alloc] init];
-    [settings setValue:@(0) forKey:@"hiDPI"];
-    [settings setValue:@[mode] forKey:@"modes"];
+    [settings setValue:@(1) forKey:@"hiDPI"];
+    [settings setValue:modes forKey:@"modes"];
 
     SEL applySel = NSSelectorFromString(@"applySettings:");
     ((BOOL (*)(id, SEL, id))objc_msgSend)(disp, applySel, settings);
@@ -157,7 +177,7 @@ static id create_virtual_display(int width, int height, int fps, CGDirectDisplay
     return disp;
 }
 
-int display_host_start(int width, int height, int fps, display_frame_cb cb) {
+int display_host_start(int width, int height, int phys_w_mm, int phys_h_mm, int fps, display_frame_cb cb) {
     display_host_stop();
     if (width <= 0) width = 1920;
     if (height <= 0) height = 1080;
@@ -167,7 +187,7 @@ int display_host_start(int width, int height, int fps, display_frame_cb cb) {
 
     @autoreleasepool {
         CGDirectDisplayID displayID = 0;
-        g_virtualDisplay = create_virtual_display(width, height, fps, &displayID);
+        g_virtualDisplay = create_virtual_display(width, height, phys_w_mm, phys_h_mm, fps, &displayID);
         if (!g_virtualDisplay || displayID == 0) {
             return -1;
         }
