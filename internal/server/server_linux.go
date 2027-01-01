@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -1427,8 +1428,9 @@ func (s *Server) handleClient(conn net.Conn) {
 			_ = conn.Close()
 			log.Printf("[extend] dedicated TLS video stream closed (%s)", remoteAddr)
 		}()
+		br := bufio.NewReaderSize(conn, 256*1024)
 		for {
-			frame, err := protocol.ReadFrame(conn)
+			frame, err := protocol.ReadFrame(br)
 			if err != nil {
 				return
 			}

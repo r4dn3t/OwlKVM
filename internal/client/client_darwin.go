@@ -9,6 +9,7 @@ package client
 import "C"
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -347,6 +348,7 @@ func (c *Client) dialVideoStream(targetAddr string) (net.Conn, error) {
 	}
 	if tc, ok := rawConn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
+		_ = tc.SetWriteBuffer(1 << 20)
 	}
 	var conn net.Conn = rawConn
 	if c.cfg.TLS.Enabled {
@@ -430,17 +432,22 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 		return err
 	}
 
-	vCh := make(chan []byte, 4)
+	vCh := make(chan []byte, 32)
 	c.statusMu.Lock()
 	c.videoConn = vConn
 	c.videoCh = vCh
 	c.statusMu.Unlock()
 	c.extendActive.Store(true)
 
-	// Dedicated video sender goroutine so video frames NEVER contend with keyboard/mouse input!
+	// Dedicated video sender goroutine with 128 KB coalescing buffer so each H.264 frame
+	// (5-byte header + NAL payload) flushes in a single TLS record without stalling input.
 	go func() {
+		bw := bufio.NewWriterSize(vConn, 128*1024)
 		for frame := range vCh {
-			if err := protocol.WriteFrame(vConn, protocol.MsgVideoFrame, frame); err != nil {
+			if err := protocol.WriteFrame(bw, protocol.MsgVideoFrame, frame); err != nil {
+				return
+			}
+			if err := bw.Flush(); err != nil {
 				return
 			}
 		}
@@ -450,18 +457,12 @@ func (c *Client) StartExtendDisplay(targetDevice, targetMonitor string) error {
 		if !c.extendActive.Load() {
 			return
 		}
+		// Never drop P-frames mid-GOP (dropping a P-frame corrupts all following frames until
+		// the next IDR keyframe). VideoToolbox's low-latency rate control keeps vCh near 0.
 		select {
 		case vCh <- h264:
 		default:
-			// Drop oldest queued frame if network backs up so latency stays near zero
-			select {
-			case <-vCh:
-			default:
-			}
-			select {
-			case vCh <- h264:
-			default:
-			}
+			// Only drop if the socket is genuinely stalled for >32 frames (~0.5s)
 		}
 	})
 	if err != nil {
@@ -870,6 +871,7 @@ func (c *Client) runSession(ctx context.Context) error {
 	}
 	if tc, ok := rawConn.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
+		_ = tc.SetWriteBuffer(1 << 20)
 	}
 
 	var conn net.Conn = rawConn

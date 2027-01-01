@@ -56,23 +56,24 @@ func OpenViewer(title string, width, height int, onClose func()) {
 		return
 	}
 
-	// Prefer NVIDIA RTX NVDEC hardware decoder (`nvh264dec ! cudadownload`) + native Wayland sink (`waylandsink`).
+	// Prefer NVIDIA RTX NVDEC hardware decoder (`nvh264dec max-display-delay=0 ! cudadownload`)
+	// piping native NV12 directly into `waylandsink` (zero CPU videoconvert, zero decode frame queue!).
 	var args []string
 	decoder := "decodebin"
 	if out, err := exec.Command("gst-inspect-1.0", "nvh264dec").CombinedOutput(); err == nil && len(out) > 0 {
 		decoder = "nvh264dec"
 		args = []string{
-			"fdsrc", "!",
-			"h264parse", "!",
-			"nvh264dec", "!",
+			"fdsrc", "blocksize=65536", "do-timestamp=true", "!",
+			"h264parse", "config-interval=-1", "!",
+			"nvh264dec", "max-display-delay=0", "!",
 			"cudadownload", "!",
-			"videoconvert", "!",
+			"video/x-raw,format=NV12", "!",
 			"waylandsink", "fullscreen=true", "sync=false",
 		}
 	} else {
 		args = []string{
-			"fdsrc", "!",
-			"h264parse", "!",
+			"fdsrc", "blocksize=65536", "do-timestamp=true", "!",
+			"h264parse", "config-interval=-1", "!",
 			"decodebin", "!",
 			"videoconvert", "!",
 			"waylandsink", "fullscreen=true", "sync=false",

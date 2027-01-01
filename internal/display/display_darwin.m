@@ -106,6 +106,10 @@ static void vt_output_callback(void *outputCallbackRefCon,
     }
 
     if (annexB.length > 0) {
+        // Append H.264 Access Unit Delimiter (AUD) so downstream parsers (h264parse)
+        // immediately flush this frame to the GPU decoder with 0-frame buffering lag.
+        static const uint8_t audNal[6] = {0x00, 0x00, 0x00, 0x01, 0x09, 0xF0};
+        [annexB appendBytes:audNal length:sizeof(audNal)];
         cb((uint8_t *)annexB.mutableBytes, (int)annexB.length);
     }
 }
@@ -192,35 +196,73 @@ int display_host_start(int width, int height, int phys_w_mm, int phys_h_mm, int 
             return -1;
         }
 
-        // Create hardware VideoToolbox H.264 encoder
+        // Create hardware VideoToolbox H.264 encoder with Apple's Low-Latency Rate Control
+        // (same zero-buffer mode used by Sidecar/AirPlay for smooth Wi-Fi streaming).
+        CFMutableDictionaryRef encSpec = CFDictionaryCreateMutable(
+            kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+        CFDictionarySetValue(encSpec, kVTVideoEncoderSpecification_EnableLowLatencyRateControl, kCFBooleanTrue);
+
         OSStatus st = VTCompressionSessionCreate(
             kCFAllocatorDefault,
             width,
             height,
             kCMVideoCodecType_H264,
-            NULL,
+            encSpec,
             NULL,
             NULL,
             vt_output_callback,
             NULL,
             &g_encSession
         );
+        CFRelease(encSpec);
         if (st != noErr || !g_encSession) {
             display_host_stop();
             return -2;
         }
 
         VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
-        VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_Main_AutoLevel);
+        VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel);
         VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse);
-        int keyInterval = fps * 2;
+
+        int maxDelay = 0;
+        CFNumberRef delayRef = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &maxDelay);
+        VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_MaxFrameDelayCount, delayRef);
+        CFRelease(delayRef);
+
+        CFNumberRef fpsRef = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &fps);
+        VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_ExpectedFrameRate, fpsRef);
+        CFRelease(fpsRef);
+
+        // Longer GOP (4s) reduces giant IDR bursts over Wi-Fi since TCP is lossless
+        int keyInterval = fps * 4;
         CFNumberRef keyRef = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &keyInterval);
         VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_MaxKeyFrameInterval, keyRef);
         CFRelease(keyRef);
-        int bitrate = 14000000; // 14 Mbps razor-sharp LAN stream (supports 3440x1440@60)
+
+        // Scale Wi-Fi bitrate cleanly to pixel count (8 Mbps @ 1080p, 11 Mbps @ 1440p, 13 Mbps @ 3440x1440)
+        long pixels = (long)width * (long)height;
+        int bitrate = 8000000;
+        if (pixels > 4000000) {
+            bitrate = 13000000;
+        } else if (pixels > 2500000) {
+            bitrate = 11000000;
+        }
         CFNumberRef brRef = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &bitrate);
         VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_AverageBitRate, brRef);
         CFRelease(brRef);
+
+        // Hard DataRateLimits cap prevents multi-hundred-KB keyframe bursts from choking Wi-Fi
+        int64_t byteLimit = (int64_t)(bitrate / 8) * 5 / 4; // 1.25x average per second
+        double durationSec = 1.0;
+        CFNumberRef byteLimitRef = CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &byteLimit);
+        CFNumberRef durRef = CFNumberCreate(kCFAllocatorDefault, kCFNumberDoubleType, &durationSec);
+        const void *limitsVals[2] = { byteLimitRef, durRef };
+        CFArrayRef limitsArr = CFArrayCreate(kCFAllocatorDefault, limitsVals, 2, &kCFTypeArrayCallBacks);
+        VTSessionSetProperty(g_encSession, kVTCompressionPropertyKey_DataRateLimits, limitsArr);
+        CFRelease(limitsArr);
+        CFRelease(byteLimitRef);
+        CFRelease(durRef);
+
         VTCompressionSessionPrepareToEncodeFrames(g_encSession);
 
         // Give WindowServer a brief moment to register the new virtual display
@@ -253,9 +295,10 @@ int display_host_start(int width, int height, int phys_w_mm, int phys_h_mm, int 
         cfg.width = (size_t)width;
         cfg.height = (size_t)height;
         cfg.minimumFrameInterval = CMTimeMake(1, fps);
-        cfg.pixelFormat = kCVPixelFormatType_32BGRA;
+        // Capture directly in native NV12 (420v) — 2.7x less memory bandwidth & zero BGRA->NV12 conversion!
+        cfg.pixelFormat = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
         cfg.showsCursor = YES;
-        cfg.queueDepth = 3;
+        cfg.queueDepth = 2;
 
         g_scDelegate = [[OwlScreenOutput alloc] init];
         g_scStream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:nil];
