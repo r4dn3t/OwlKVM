@@ -5,12 +5,15 @@
 #import <WebKit/WebKit.h>
 
 static menubar_action_cb g_cb = NULL;
+static menubar_extend_cb g_extend_cb = NULL;
 static NSStatusItem *g_statusItem = nil;
 static NSMenuItem *g_statusMenuItem = nil;
 static NSMenuItem *g_gazeMenuItem = nil;
 static NSMenuItem *g_edgeMenuItem = nil;
 static NSMenuItem *g_owlMenuItem = nil;
+static NSMenu *g_extendMenu = nil;
 static NSMenuItem *g_loginMenuItem = nil;
+static id g_delegate = nil;
 static NSWindow *g_hudWindow = nil;
 static WKWebView *g_webView = nil;
 
@@ -26,6 +29,14 @@ static WKWebView *g_webView = nil;
 - (void)onOwnerSettings:(id)sender { (void)sender; if (g_cb) g_cb(MB_ACTION_OWNER_SETTINGS); }
 - (void)onClients:(id)sender       { (void)sender; if (g_cb) g_cb(MB_ACTION_CLIENTS); }
 - (void)onLayout:(id)sender        { (void)sender; if (g_cb) g_cb(MB_ACTION_LAYOUT); }
+- (void)onExtendPick:(NSMenuItem *)sender {
+    if (!g_extend_cb) return;
+    NSDictionary *info = sender.representedObject;
+    if (![info isKindOfClass:[NSDictionary class]]) return;
+    NSString *dev = info[@"device"] ?: @"";
+    NSString *mon = info[@"monitor"] ?: @"";
+    g_extend_cb((char *)[dev UTF8String], (char *)[mon UTF8String]);
+}
 - (void)onOpenConfig:(id)sender { (void)sender; if (g_cb) g_cb(MB_ACTION_OPEN_CONFIG); }
 - (void)onOpenA11y:(id)sender   { (void)sender; if (g_cb) g_cb(MB_ACTION_OPEN_A11Y); }
 - (void)onOpenCam:(id)sender    { (void)sender; if (g_cb) g_cb(MB_ACTION_OPEN_CAM); }
@@ -125,6 +136,14 @@ static NSImage *draw_owl_icon(int eye_dir) {
     layoutItem.target = self;
     [menu addItem:layoutItem];
 
+    NSMenuItem *extendRoot = [[NSMenuItem alloc] initWithTitle:@"Extend Display To" action:nil keyEquivalent:@""];
+    g_extendMenu = [[NSMenu alloc] init];
+    NSMenuItem *placeholder = [[NSMenuItem alloc] initWithTitle:@"Waiting for devices..." action:nil keyEquivalent:@""];
+    placeholder.enabled = NO;
+    [g_extendMenu addItem:placeholder];
+    extendRoot.submenu = g_extendMenu;
+    [menu addItem:extendRoot];
+
     [menu addItem:[NSMenuItem separatorItem]];
 
     NSMenuItem *cfgItem = [[NSMenuItem alloc] initWithTitle:@"Open Config (client.yaml)" action:@selector(onOpenConfig:) keyEquivalent:@","];
@@ -156,15 +175,66 @@ static NSImage *draw_owl_icon(int eye_dir) {
 
 @end
 
-void menubar_run(menubar_action_cb cb) {
+void menubar_run(menubar_action_cb cb, menubar_extend_cb extend_cb) {
     @autoreleasepool {
         g_cb = cb;
+        g_extend_cb = extend_cb;
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
         LanKVMMenuDelegate *delegate = [[LanKVMMenuDelegate alloc] init];
+        g_delegate = delegate;
         [app setDelegate:delegate];
         [app run];
     }
+}
+
+void menubar_update_extend_targets(const char *json_str) {
+    if (!json_str) return;
+    NSString *str = [NSString stringWithUTF8String:json_str];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!g_extendMenu) return;
+        NSData *data = [str dataUsingEncoding:NSUTF8StringEncoding];
+        NSArray *devs = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+        if (![devs isKindOfClass:[NSArray class]]) return;
+
+        [g_extendMenu removeAllItems];
+        if (devs.count == 0) {
+            NSMenuItem *empty = [[NSMenuItem alloc] initWithTitle:@"No remote devices connected" action:nil keyEquivalent:@""];
+            empty.enabled = NO;
+            [g_extendMenu addItem:empty];
+            return;
+        }
+        for (NSDictionary *d in devs) {
+            NSString *devName = d[@"name"] ?: @"device";
+            BOOL online = [d[@"online"] boolValue];
+            NSString *dispName = [devName isEqualToString:@"local"] ? @"LINUX" : [devName uppercaseString];
+            if (!online) dispName = [dispName stringByAppendingString:@" (offline)"];
+
+            NSMenuItem *devItem = [[NSMenuItem alloc] initWithTitle:dispName action:nil keyEquivalent:@""];
+            devItem.enabled = online;
+            NSMenu *monMenu = [[NSMenu alloc] init];
+            NSArray *mons = d[@"monitors"];
+            if ([mons isKindOfClass:[NSArray class]] && mons.count > 0) {
+                for (NSDictionary *m in mons) {
+                    NSString *mName = m[@"name"] ?: @"Display";
+                    int w = [m[@"width"] intValue];
+                    int h = [m[@"height"] intValue];
+                    NSString *lbl = [NSString stringWithFormat:@"%@ (%dx%d)", mName, w, h];
+                    NSMenuItem *mItem = [[NSMenuItem alloc] initWithTitle:lbl action:@selector(onExtendPick:) keyEquivalent:@""];
+                    mItem.target = g_delegate;
+                    mItem.enabled = online;
+                    mItem.representedObject = @{@"device": devName, @"monitor": mName};
+                    [monMenu addItem:mItem];
+                }
+            } else {
+                NSMenuItem *none = [[NSMenuItem alloc] initWithTitle:@"No monitors detected" action:nil keyEquivalent:@""];
+                none.enabled = NO;
+                [monMenu addItem:none];
+            }
+            devItem.submenu = monMenu;
+            [g_extendMenu addItem:devItem];
+        }
+    });
 }
 
 void menubar_update(const char *bar_title, const char *status_line, bool gaze_on, bool edge_on, bool owl_on, bool launch_at_login) {

@@ -1582,6 +1582,7 @@ func (s *Server) Run(ctx context.Context) error {
 
 	go s.watchDevicesLoop(ctx)
 	go s.processEventsLoop(ctx)
+	go s.runControlHTTP(ctx)
 	go s.wlEdges.Run(ctx, func() []protocol.MonitorRect {
 		s.mu.Lock()
 		defer s.mu.Unlock()

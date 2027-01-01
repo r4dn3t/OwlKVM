@@ -110,6 +110,9 @@ func (s *Server) handleOwner(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(ownerHTML))
 }
 
+func ClientsHTML() string { return clientsHTML }
+func LayoutHTML() string  { return layoutHTML }
+
 func (s *Server) handleClientsPage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(clientsHTML))
