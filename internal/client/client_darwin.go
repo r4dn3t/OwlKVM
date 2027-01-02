@@ -229,6 +229,11 @@ func IsAccessibilityTrusted() bool {
 	return bool(C.cg_is_accessibility_trusted())
 }
 
+// LockLocalScreen immediately locks the macOS screen (used by standalone OwlWatch mode).
+func LockLocalScreen() {
+	lockMacScreen()
+}
+
 // PromptAccessibility asks macOS to display the native Accessibility permission dialog.
 func PromptAccessibility() bool {
 	return bool(C.cg_prompt_accessibility())

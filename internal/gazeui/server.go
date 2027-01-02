@@ -30,6 +30,8 @@ type Server struct {
 	updateClient  func(protocol.ClientConfigUpdate) error
 	getLayout     func() protocol.LayoutState
 	updateLayout  func(protocol.LayoutUpdate) error
+	getProfiles   func() config.ProfileStore
+	applyProfiles func(config.ProfileStore) error
 
 	mu   sync.Mutex
 	addr string
@@ -81,6 +83,9 @@ func (s *Server) EnsureStarted() (string, error) {
 	mux.HandleFunc("/owner", s.handleOwner)
 	mux.HandleFunc("/clients", s.handleClientsPage)
 	mux.HandleFunc("/layout", s.handleLayoutPage)
+	mux.HandleFunc("/profiles", s.handleProfilesPage)
+	mux.HandleFunc("/api/profiles", s.handleProfilesAPI)
+	mux.HandleFunc("/api/profiles/save", s.handleProfilesSaveAPI)
 	mux.HandleFunc("/api/state", s.handleState)
 	mux.HandleFunc("/api/calibrate", s.handleCalibrate)
 	mux.HandleFunc("/api/settings", s.handleSettings)
@@ -486,7 +491,7 @@ const hudHTML = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>LanKVM — Neural Gaze Studio</title>
+<title>OwlKVM — Neural Gaze Studio</title>
 <style>
   :root {
     --bg: #060913;
@@ -587,7 +592,7 @@ const hudHTML = `<!doctype html>
 </head>
 <body>
   <div class="header">
-    <div class="title">LanKVM // Neural Gaze Studio</div>
+    <div class="title">OwlKVM // Neural Gaze Studio</div>
     <div class="pill" id="activePill">DETECTING...</div>
   </div>
   <div class="grid">
@@ -818,7 +823,7 @@ const ownerHTML = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>LanKVM — Owner Settings (Owl Face Guard)</title>
+<title>OwlKVM — Owner Settings (OwlWatch)</title>
 <style>
   :root {
     --bg: #060913;
@@ -916,7 +921,7 @@ const ownerHTML = `<!doctype html>
 </head>
 <body>
   <div class="header">
-    <div class="title">LanKVM // OwlWatch (Owner Identity)</div>
+    <div class="title">OwlKVM // OwlWatch (Owner Identity)</div>
     <div class="pill" id="facePill">CHECKING...</div>
   </div>
   <div class="grid">
@@ -1095,7 +1100,7 @@ const clientsHTML = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>LanKVM — Clients &amp; Shortcuts</title>
+<title>OwlKVM — Clients &amp; Shortcuts</title>
 <style>
   :root {
     --bg: #060913;
@@ -1179,7 +1184,7 @@ const clientsHTML = `<!doctype html>
 </head>
 <body>
   <div class="header">
-    <div class="title">LanKVM // Clients &amp; Shortcuts</div>
+    <div class="title">OwlKVM // Clients &amp; Shortcuts</div>
     <div class="pill" id="countPill">SYNCING...</div>
   </div>
   <div class="card">
@@ -1325,7 +1330,7 @@ const layoutHTML = `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8" />
-<title>LanKVM — 2D Desk Layout &amp; Edges</title>
+<title>OwlKVM — 2D Desk Layout &amp; Edges</title>
 <style>
   :root {
     --bg: #060913;
@@ -1393,7 +1398,7 @@ const layoutHTML = `<!doctype html>
 </head>
 <body>
   <div class="header">
-    <div class="title">LanKVM // 2D Desk Layout &amp; Edges</div>
+    <div class="title">OwlKVM // 2D Desk Layout &amp; Edges</div>
     <div class="pill" id="monPill">DETECTING MONITORS...</div>
   </div>
   <div class="card">

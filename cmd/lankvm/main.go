@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -19,10 +18,7 @@ import (
 	"lankvm/internal/config"
 	"lankvm/internal/discovery"
 	"lankvm/internal/gaze"
-	"lankvm/internal/gazeui"
 	"lankvm/internal/instance"
-	"lankvm/internal/menubar"
-	"lankvm/internal/protocol"
 	"lankvm/internal/server"
 	"lankvm/internal/tlsutil"
 	"lankvm/internal/tray"
@@ -34,17 +30,18 @@ func init() {
 }
 
 func usage() {
-	fmt.Fprintf(os.Stderr, `lankvm - lightweight LAN keyboard/mouse/clipboard bridge (Linux -> macOS)
+	fmt.Fprintf(os.Stderr, `owlkvm - native TLS 1.3 software KVM & Extended Display (Linux, macOS, Raspberry Pi)
 
 Usage:
-  lankvm server -config <path/to/server.yaml>
-  lankvm client -config <path/to/client.yaml>
-  lankvm menubar [-config ~/.config/lankvm/client.yaml]
-  lankvm discover [-timeout 3s]
-  lankvm pair -config <path/to/client.yaml>
-  lankvm calibrate-gaze -config <path/to/client.yaml> [-targets mac,local,pi]
-  lankvm test-gaze -config <path/to/client.yaml>
-  lankvm list-devices [-pattern /dev/input/by-id/*-event-*]
+  owlkvm server -config <path/to/server.yaml>
+  owlkvm client -config <path/to/client.yaml>
+  owlkvm menubar [-config ~/.config/lankvm/client.yaml]
+  owlkvm tray [-control 127.0.0.1:24801]
+  owlkvm discover [-timeout 3s]
+  owlkvm pair -config <path/to/client.yaml>
+  owlkvm calibrate-gaze -config <path/to/client.yaml> [-targets mac,local,pi]
+  owlkvm test-gaze -config <path/to/client.yaml>
+  owlkvm list-devices [-pattern /dev/input/by-id/*-event-*]
 `)
 }
 
@@ -129,123 +126,11 @@ func main() {
 		home, _ := os.UserHomeDir()
 		defaultCfg := filepath.Join(home, ".config", "lankvm", "client.yaml")
 		fs := flag.NewFlagSet("menubar", flag.ExitOnError)
-		cfgPath := fs.String("config", defaultCfg, "path to client YAML config")
+		cfgPath := fs.String("config", defaultCfg, "path to legacy client YAML config")
 		if len(os.Args) >= 2 && os.Args[1] == "menubar" {
 			_ = fs.Parse(os.Args[2:])
 		}
-
-		cfg, err := config.LoadClientConfig(*cfgPath)
-		if err != nil {
-			log.Fatalf("config error: %v", err)
-		}
-		lock, err := instance.Acquire("client")
-		if err != nil {
-			log.Fatalf("lankvm client: %v", err)
-		}
-		defer lock.Release()
-
-		cli, err := client.New(cfg, *cfgPath)
-		if err != nil {
-			log.Fatalf("client init error: %v", err)
-		}
-
-		cliCtx, cliCancel := context.WithCancel(ctx)
-		cli.SetStatusHandler(func(connected bool, serverAddr, activeTarget string, gazeOn, edgeOn, owlOn bool) {
-			a11yOK := client.IsAccessibilityTrusted()
-			if !connected {
-				menubar.Update(" …", "Status: Reconnecting...", gazeOn, edgeOn, owlOn)
-				return
-			}
-			label := strings.ToUpper(activeTarget[:1]) + activeTarget[1:]
-			if activeTarget == "local" {
-				label = "Linux"
-			}
-			if !a11yOK {
-				menubar.Update(" ⚠️ A11y", "Grant Accessibility for LanKVM in System Settings!", gazeOn, edgeOn, owlOn)
-				return
-			}
-			menubar.Update(" "+label, fmt.Sprintf("Connected: %s | Active: %s", serverAddr, label), gazeOn, edgeOn, owlOn)
-			// Refresh the "Extend Display To -> Device -> Monitor" submenu from live layout state
-			var remoteDevs []protocol.DeviceLayoutNode
-			for _, d := range cli.GetLayout().Devices {
-				if d.Name != cfg.Name && !(cfg.Name == "" && d.Name == "mac") {
-					remoteDevs = append(remoteDevs, d)
-				}
-			}
-			menubar.UpdateExtendTargets(remoteDevs)
-			if !cli.IsExtending() {
-				menubar.SetExtending(false, "")
-			}
-		})
-
-		hudSrv := gazeui.NewServer(*cfgPath, cli.GetGazeConfig, cli.UpdateGazeConfig, cli.PauseGaze, cli.GetPresenceConfig, cli.UpdatePresenceConfig, cli.GetClients, cli.UpdateClientConfig, cli.GetLayout, cli.UpdateLayout)
-
-		go func() {
-			if err := cli.Run(cliCtx); err != nil {
-				log.Printf("client exited: %v", err)
-			}
-		}()
-
-		exePath, _ := os.Executable()
-		menubar.Run(menubar.Handlers{
-			OnToggleGaze: func() { cli.ToggleGaze() },
-			OnToggleEdge: func() { cli.ToggleEdgeSwitching() },
-			OnToggleOwl:  func() { cli.ToggleOwlWatch() },
-			OnCalibrate: func() {
-				url, err := hudSrv.EnsureStarted()
-				if err != nil {
-					log.Printf("gazeui start error: %v", err)
-					return
-				}
-				menubar.OpenWebView(url, "LanKVM — Neural Gaze Studio")
-			},
-			OnOwnerSettings: func() {
-				url, err := hudSrv.EnsureStarted()
-				if err != nil {
-					log.Printf("gazeui error: %v", err)
-					return
-				}
-				menubar.OpenWebView(url+"/owner", "LanKVM — OwlWatch (Owner Identity)")
-			},
-			OnClients: func() {
-				url, err := hudSrv.EnsureStarted()
-				if err != nil {
-					log.Printf("gazeui error: %v", err)
-					return
-				}
-				menubar.OpenWebView(url+"/clients", "LanKVM — Clients & Shortcuts")
-			},
-			OnLayout: func() {
-				url, err := hudSrv.EnsureStarted()
-				if err != nil {
-					log.Printf("gazeui error: %v", err)
-					return
-				}
-				menubar.OpenWebView(url+"/layout", "LanKVM — 2D Desk Layout & Edges")
-			},
-			OnExtendDisplay: func(device, monitor string) {
-				if err := cli.StartExtendDisplay(device, monitor); err != nil {
-					log.Printf("[extend] start failed: %v", err)
-					menubar.SetExtending(false, "")
-					msg := fmt.Sprintf("display notification %q with title \"OwlKVM Extend Display\"", err.Error())
-					_ = exec.Command("osascript", "-e", msg).Start()
-					return
-				}
-				devLbl := strings.ToUpper(device)
-				if device == "local" {
-					devLbl = "LINUX"
-				}
-				menubar.SetExtending(true, fmt.Sprintf("⏹ Stop Extending Display (%s · %s)", devLbl, monitor))
-			},
-			OnStopExtend: func() {
-				cli.StopExtendDisplay()
-				menubar.SetExtending(false, "")
-			},
-			OnQuit:     func() { cliCancel() },
-			ConfigPath: *cfgPath,
-			BinaryPath: exePath,
-		})
-		cliCancel()
+		runMenubar(ctx, *cfgPath)
 
 	case "discover":
 		fs := flag.NewFlagSet("discover", flag.ExitOnError)

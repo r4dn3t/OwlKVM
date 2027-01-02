@@ -175,7 +175,7 @@ func (c *Client) openUInput() error {
 
 	var setup uinputSetup
 	setup.ID = inputID{Bustype: busVirtual, Vendor: 0x1234, Product: 0x5678, Version: 1}
-	copy(setup.Name[:], "lankvm virtual keyboard/mouse")
+	copy(setup.Name[:], "OwlKVM virtual keyboard/mouse")
 
 	if err := ioctl(fd, uiDevSetup, uintptr(unsafe.Pointer(&setup))); err != nil {
 		_ = f.Close()

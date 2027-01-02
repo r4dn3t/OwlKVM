@@ -28,13 +28,11 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test -v ./...
-      - run: make build-mac-app
-      - name: Package OwlKVM.app
-        run: ditto -c -k --sequesterRsrc --keepParent bin/OwlKVM.app OwlKVM-darwin-arm64.zip
+      - run: make build-mac-dmg
       - uses: actions/upload-artifact@v4
         with:
-          name: OwlKVM-darwin-arm64
-          path: OwlKVM-darwin-arm64.zip
+          name: OwlKVM-macOS-Universal-dmg
+          path: bin/OwlKVM-macOS-Universal.dmg
 
   release:
     needs: [test-linux, build-macos]
@@ -53,3 +51,14 @@ jobs:
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: OwlKVM-macOS-Universal-dmg
+          path: dist-mac
+      - name: Attach Universal macOS DMG to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          mv dist-mac/OwlKVM-macOS-Universal.dmg "dist-mac/OwlKVM-${TAG}-macOS-Universal.dmg"
+          gh release upload "${TAG}" "dist-mac/OwlKVM-${TAG}-macOS-Universal.dmg" --clobber
