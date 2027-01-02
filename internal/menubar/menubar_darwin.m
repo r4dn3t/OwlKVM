@@ -133,9 +133,18 @@ static NSImage *draw_owl_icon(int eye_dir) {
     g_profRootItem.submenu = g_profilesMenu;
     [menu addItem:g_profRootItem];
 
-    NSMenuItem *manageProf = [[NSMenuItem alloc] initWithTitle:@"Profiles & Role (Server / Client)..." action:@selector(onProfiles:) keyEquivalent:@"p"];
-    manageProf.target = self;
-    [menu addItem:manageProf];
+    g_extendRootItem = [[NSMenuItem alloc] initWithTitle:@"Extend Display To" action:nil keyEquivalent:@""];
+    g_extendMenu = [[NSMenu alloc] init];
+    NSMenuItem *placeholder = [[NSMenuItem alloc] initWithTitle:@"Waiting for devices..." action:nil keyEquivalent:@""];
+    placeholder.enabled = NO;
+    [g_extendMenu addItem:placeholder];
+    g_extendRootItem.submenu = g_extendMenu;
+    [menu addItem:g_extendRootItem];
+
+    g_stopExtendItem = [[NSMenuItem alloc] initWithTitle:@"⏹ Stop Extending Display" action:@selector(onStopExtend:) keyEquivalent:@""];
+    g_stopExtendItem.target = self;
+    g_stopExtendItem.hidden = YES;
+    [menu addItem:g_stopExtendItem];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
@@ -153,54 +162,9 @@ static NSImage *draw_owl_icon(int eye_dir) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
-    g_calMenuItem = [[NSMenuItem alloc] initWithTitle:@"Calibrate Gaze..." action:@selector(onCalibrate:) keyEquivalent:@""];
-    g_calMenuItem.target = self;
-    [menu addItem:g_calMenuItem];
-
-    NSMenuItem *ownerItem = [[NSMenuItem alloc] initWithTitle:@"OwlWatch Settings..." action:@selector(onOwnerSettings:) keyEquivalent:@""];
-    ownerItem.target = self;
-    [menu addItem:ownerItem];
-
-    g_clientsMenuItem = [[NSMenuItem alloc] initWithTitle:@"Clients & Shortcuts..." action:@selector(onClients:) keyEquivalent:@""];
-    g_clientsMenuItem.target = self;
-    [menu addItem:g_clientsMenuItem];
-
-    g_layoutMenuItem = [[NSMenuItem alloc] initWithTitle:@"Desk Layout & Edges..." action:@selector(onLayout:) keyEquivalent:@""];
-    g_layoutMenuItem.target = self;
-    [menu addItem:g_layoutMenuItem];
-
-    g_extendRootItem = [[NSMenuItem alloc] initWithTitle:@"Extend Display To" action:nil keyEquivalent:@""];
-    g_extendMenu = [[NSMenu alloc] init];
-    NSMenuItem *placeholder = [[NSMenuItem alloc] initWithTitle:@"Waiting for devices..." action:nil keyEquivalent:@""];
-    placeholder.enabled = NO;
-    [g_extendMenu addItem:placeholder];
-    g_extendRootItem.submenu = g_extendMenu;
-    [menu addItem:g_extendRootItem];
-
-    g_stopExtendItem = [[NSMenuItem alloc] initWithTitle:@"⏹ Stop Extending Display" action:@selector(onStopExtend:) keyEquivalent:@""];
-    g_stopExtendItem.target = self;
-    g_stopExtendItem.hidden = YES;
-    [menu addItem:g_stopExtendItem];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    NSMenuItem *cfgItem = [[NSMenuItem alloc] initWithTitle:@"Open Profiles Config (profiles.yaml)" action:@selector(onOpenConfig:) keyEquivalent:@","];
-    cfgItem.target = self;
-    [menu addItem:cfgItem];
-
-    NSMenuItem *a11yItem = [[NSMenuItem alloc] initWithTitle:@"Open Accessibility Settings" action:@selector(onOpenA11y:) keyEquivalent:@""];
-    a11yItem.target = self;
-    [menu addItem:a11yItem];
-
-    NSMenuItem *camItem = [[NSMenuItem alloc] initWithTitle:@"Open Camera Settings" action:@selector(onOpenCam:) keyEquivalent:@""];
-    camItem.target = self;
-    [menu addItem:camItem];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    g_loginMenuItem = [[NSMenuItem alloc] initWithTitle:@"Launch at Login" action:@selector(onToggleLogin:) keyEquivalent:@""];
-    g_loginMenuItem.target = self;
-    [menu addItem:g_loginMenuItem];
+    NSMenuItem *settingsItem = [[NSMenuItem alloc] initWithTitle:@"Settings..." action:@selector(onProfiles:) keyEquivalent:@","];
+    settingsItem.target = self;
+    [menu addItem:settingsItem];
 
     [menu addItem:[NSMenuItem separatorItem]];
 
