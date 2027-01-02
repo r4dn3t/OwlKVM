@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -281,6 +282,9 @@ func SaveServerConfig(path string, cfg ServerConfig) error {
 }
 
 func SaveClientConfig(path string, cfg ClientConfig) error {
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return fmt.Errorf("mkdir client config dir: %w", err)
+	}
 	out, err := yaml.Marshal(&cfg)
 	if err != nil {
 		return fmt.Errorf("marshal client config: %w", err)

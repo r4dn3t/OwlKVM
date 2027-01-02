@@ -393,7 +393,8 @@ func runMenubar(ctx context.Context, cfgPath string) {
 	baseCfg, err := config.LoadClientConfig(cfgPath)
 	if err != nil {
 		log.Printf("note: loading default client config (%v), using profile defaults", err)
-		baseCfg = config.ClientConfig{Name: "mac", MouseSensitivity: 1.0, ScrollSpeed: 3, ReconnectMs: 2000}
+		baseCfg = config.DefaultClientConfig()
+		baseCfg.Name = "mac"
 	}
 	profilesPath := config.DefaultProfilesPath()
 	store, err := config.LoadProfileStore(profilesPath, cfgPath)

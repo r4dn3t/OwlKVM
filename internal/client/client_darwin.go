@@ -1175,7 +1175,11 @@ func (c *Client) toggleGaze(conn net.Conn, done <-chan struct{}) {
 }
 
 func (c *Client) gazeLoop(conn net.Conn, done <-chan struct{}) {
-	interval := time.Second / time.Duration(c.cfg.Gaze.FPS)
+	fps := c.cfg.Gaze.FPS
+	if fps <= 0 {
+		fps = 6
+	}
+	interval := time.Second / time.Duration(fps)
 	if interval < 80*time.Millisecond {
 		interval = 80 * time.Millisecond
 	}
