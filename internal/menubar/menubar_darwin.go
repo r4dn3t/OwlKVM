@@ -32,6 +32,7 @@ import (
 )
 
 type Handlers struct {
+	OnToggleKVM     func()
 	OnToggleGaze    func()
 	OnToggleEdge    func()
 	OnToggleOwl     func()
@@ -156,6 +157,10 @@ func goMenubarActionCallback(actionID C.int) {
 		if h.OnProfiles != nil {
 			go h.OnProfiles()
 		}
+	case C.MB_ACTION_TOGGLE_KVM:
+		if h.OnToggleKVM != nil {
+			go h.OnToggleKVM()
+		}
 	case C.MB_ACTION_STOP_EXTEND:
 		if h.OnStopExtend != nil {
 			go h.OnStopExtend()
@@ -198,6 +203,11 @@ func Update(barTitle, statusLine string, gazeOn, edgeOn, owlOn bool) {
 	defer C.free(unsafe.Pointer(cTitle))
 	defer C.free(unsafe.Pointer(cStatus))
 	C.menubar_update(cTitle, cStatus, C.bool(gazeOn), C.bool(edgeOn), C.bool(owlOn), C.bool(IsLaunchAtLoginEnabled()))
+}
+
+// SetKVMEnabled toggles visibility of live-KVM menu items vs OwlWatch-only Standby mode.
+func SetKVMEnabled(enabled bool) {
+	C.menubar_set_kvm_enabled(C.bool(enabled))
 }
 
 // SetExtending shows or hides the "Stop Extending Display" menu bar button.

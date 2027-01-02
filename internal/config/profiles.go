@@ -24,9 +24,10 @@ type Profile struct {
 	EdgeEnabled       bool   `yaml:"edge_enabled" json:"edge_enabled"`                     // server mode 2D edge switching
 }
 
-// ProfileStore persists all user-defined profiles and the currently active profile ID.
+// ProfileStore persists all user-defined profiles, the active profile ID, and master KVM enable state.
 type ProfileStore struct {
 	ActiveProfile string    `yaml:"active_profile" json:"active_profile"`
+	KVMDisabled   bool      `yaml:"kvm_disabled,omitempty" json:"kvm_disabled,omitempty"`
 	Profiles      []Profile `yaml:"profiles" json:"profiles"`
 }
 

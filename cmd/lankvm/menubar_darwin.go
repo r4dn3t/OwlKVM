@@ -14,6 +14,7 @@ import (
 
 	"lankvm/internal/client"
 	"lankvm/internal/config"
+	"lankvm/internal/gaze"
 	"lankvm/internal/gazeui"
 	"lankvm/internal/instance"
 	"lankvm/internal/menubar"
@@ -29,12 +30,13 @@ type profileRunner struct {
 	profilesPath string
 	baseClient   config.ClientConfig
 
-	mu        sync.Mutex
-	store     config.ProfileStore
-	runCancel context.CancelFunc
-	runDone   chan struct{}
-	activeCli *client.Client
-	activeSrv *server.Server
+	mu           sync.Mutex
+	store        config.ProfileStore
+	runCancel    context.CancelFunc
+	runDone      chan struct{}
+	activeCli    *client.Client
+	activeSrv    *server.Server
+	standaloneOw bool
 }
 
 func (pr *profileRunner) getStore() config.ProfileStore {
@@ -64,14 +66,27 @@ func (pr *profileRunner) stopCurrentLocked() {
 
 func (pr *profileRunner) startActiveLocked() error {
 	pr.stopCurrentLocked()
-	prof := pr.store.Active()
 	menubar.UpdateProfiles(pr.store)
 	menubar.SetExtending(false, "")
+	menubar.SetKVMEnabled(!pr.store.KVMDisabled)
 
 	runCtx, cancel := context.WithCancel(pr.parentCtx)
 	done := make(chan struct{})
 	pr.runCancel = cancel
 	pr.runDone = done
+
+	// Standby mode: KVM completely disabled — only standalone OwlWatch runs if enabled!
+	if pr.store.KVMDisabled {
+		pr.standaloneOw = pr.baseClient.Presence.Enabled
+		owlOn := pr.standaloneOw
+		menubar.Update(" Standby", "Status: Standby (KVM Disabled)", false, false, owlOn)
+		go pr.runStandaloneOwlWatch(runCtx, done)
+		log.Printf("[owlkvm] entered Standby mode (KVM disabled, standalone OwlWatch=%v)", owlOn)
+		return nil
+	}
+	pr.standaloneOw = false
+
+	prof := pr.store.Active()
 
 	if prof.Role == "server" {
 		srvCfg := prof.ToServerConfig()
@@ -161,6 +176,75 @@ func (pr *profileRunner) startActiveLocked() error {
 	return nil
 }
 
+func (pr *profileRunner) runStandaloneOwlWatch(ctx context.Context, done chan struct{}) {
+	defer close(done)
+	camRunning := false
+	defer func() {
+		if camRunning {
+			gaze.Stop()
+		}
+	}()
+
+	pr.mu.Lock()
+	pc := pr.baseClient.Presence
+	pr.mu.Unlock()
+	tracker := gaze.NewPresenceState(pc)
+	if fp := pc.FacePrintFile; fp != "" {
+		gaze.LoadFacePrints(fp, pc.MatchThreshold)
+	}
+
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
+	var lastTs int64
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			pr.mu.Lock()
+			owlOn := pr.baseClient.Presence.Enabled
+			curPC := pr.baseClient.Presence
+			pr.mu.Unlock()
+
+			if owlOn != camRunning {
+				if owlOn {
+					if err := gaze.Start(6); err == nil {
+						camRunning = true
+						tracker = gaze.NewPresenceState(curPC)
+					}
+				} else {
+					gaze.Stop()
+					camRunning = false
+				}
+				menubar.Update(" Standby", "Status: Standby (KVM Disabled)", false, false, owlOn)
+			}
+			if !camRunning {
+				continue
+			}
+			s := gaze.LatestSample()
+			if s.TimestampMs == 0 || s.TimestampMs == lastTs {
+				continue
+			}
+			lastTs = s.TimestampMs
+			if ev := tracker.Update(s, now); ev == gaze.PresenceLock {
+				log.Printf("[owlwatch-standby] owner left desk -> locking macOS")
+				client.LockLocalScreen()
+			}
+		}
+	}
+}
+
+func (pr *profileRunner) toggleKVM() {
+	pr.mu.Lock()
+	st := pr.store
+	st.KVMDisabled = !st.KVMDisabled
+	pr.mu.Unlock()
+	if err := pr.applyStore(st); err != nil {
+		log.Printf("[owlkvm] toggle KVM failed: %v", err)
+	}
+}
+
 func (pr *profileRunner) applyStore(st config.ProfileStore) error {
 	if err := config.SaveProfileStore(pr.profilesPath, st); err != nil {
 		return err
@@ -244,18 +328,22 @@ func runMenubar(ctx context.Context, cfgPath string) {
 		func() config.PresenceConfig {
 			pr.mu.Lock()
 			cli := pr.activeCli
+			pc := pr.baseClient.Presence
 			pr.mu.Unlock()
 			if cli != nil {
 				return cli.GetPresenceConfig()
 			}
-			return baseCfg.Presence
+			return pc
 		},
 		func(pc config.PresenceConfig) {
 			pr.mu.Lock()
+			pr.baseClient.Presence = pc
 			cli := pr.activeCli
 			pr.mu.Unlock()
 			if cli != nil {
 				cli.UpdatePresenceConfig(pc)
+			} else if pr.legacyCfg != "" {
+				_ = config.SaveClientConfig(pr.legacyCfg, pr.baseClient)
 			}
 		},
 		func() []protocol.ClientStatus {
@@ -317,6 +405,9 @@ func runMenubar(ctx context.Context, cfgPath string) {
 
 	exePath, _ := os.Executable()
 	menubar.Run(menubar.Handlers{
+		OnToggleKVM: func() {
+			pr.toggleKVM()
+		},
 		OnToggleGaze: func() {
 			pr.mu.Lock()
 			cli := pr.activeCli
@@ -338,10 +429,19 @@ func runMenubar(ctx context.Context, cfgPath string) {
 		OnToggleOwl: func() {
 			pr.mu.Lock()
 			cli := pr.activeCli
-			pr.mu.Unlock()
-			if cli != nil {
-				cli.ToggleOwlWatch()
+			if cli == nil {
+				pr.baseClient.Presence.Enabled = !pr.baseClient.Presence.Enabled
+				owlOn := pr.baseClient.Presence.Enabled
+				cfgCopy := pr.baseClient
+				pr.mu.Unlock()
+				if pr.legacyCfg != "" {
+					_ = config.SaveClientConfig(pr.legacyCfg, cfgCopy)
+				}
+				menubar.Update(" Standby", "Status: Standby (KVM Disabled)", false, false, owlOn)
+				return
 			}
+			pr.mu.Unlock()
+			cli.ToggleOwlWatch()
 		},
 		OnCalibrate: func() {
 			if url, err := hudSrv.EnsureStarted(); err == nil {

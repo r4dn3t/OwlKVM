@@ -21,11 +21,13 @@ enum {
     MB_ACTION_TOGGLE_EDGE    = 11,
     MB_ACTION_TOGGLE_OWL     = 12,
     MB_ACTION_STOP_EXTEND    = 13,
-    MB_ACTION_PROFILES       = 14
+    MB_ACTION_PROFILES       = 14,
+    MB_ACTION_TOGGLE_KVM     = 15
 };
 
 void menubar_run(menubar_action_cb cb, menubar_extend_cb extend_cb, menubar_profile_cb profile_cb);
 void menubar_update(const char *bar_title, const char *status_line, bool gaze_on, bool edge_on, bool owl_on, bool launch_at_login);
+void menubar_set_kvm_enabled(bool enabled);
 void menubar_set_extending(bool active, const char *label);
 void menubar_update_extend_targets(const char *json_str);
 void menubar_update_profiles(const char *json_str);

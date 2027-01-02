@@ -8,6 +8,7 @@ import (
 )
 
 type Handlers struct {
+	OnToggleKVM     func()
 	OnToggleGaze    func()
 	OnToggleEdge    func()
 	OnToggleOwl     func()
@@ -28,6 +29,7 @@ func IsLaunchAtLoginEnabled() bool { return false }
 func Run(h Handlers)               {}
 func Update(barTitle, statusLine string, gazeOn, edgeOn, owlOn bool) {
 }
+func SetKVMEnabled(enabled bool)                              {}
 func SetExtending(active bool, label string)                  {}
 func UpdateExtendTargets(devices []protocol.DeviceLayoutNode) {}
 func UpdateProfiles(st config.ProfileStore)                   {}

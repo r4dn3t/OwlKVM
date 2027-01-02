@@ -9,12 +9,19 @@ static menubar_extend_cb g_extend_cb = NULL;
 static menubar_profile_cb g_profile_cb = NULL;
 static NSStatusItem *g_statusItem = nil;
 static NSMenuItem *g_statusMenuItem = nil;
+static NSMenuItem *g_kvmToggleItem = nil;
+static NSMenuItem *g_profRootItem = nil;
 static NSMenu *g_profilesMenu = nil;
 static NSMenuItem *g_gazeMenuItem = nil;
 static NSMenuItem *g_edgeMenuItem = nil;
 static NSMenuItem *g_owlMenuItem = nil;
+static NSMenuItem *g_calMenuItem = nil;
+static NSMenuItem *g_clientsMenuItem = nil;
+static NSMenuItem *g_layoutMenuItem = nil;
+static NSMenuItem *g_extendRootItem = nil;
 static NSMenu *g_extendMenu = nil;
 static NSMenuItem *g_stopExtendItem = nil;
+static BOOL g_kvmEnabled = YES;
 static NSMenuItem *g_loginMenuItem = nil;
 static id g_delegate = nil;
 static NSWindow *g_hudWindow = nil;
@@ -25,6 +32,7 @@ static WKWebView *g_webView = nil;
 
 @implementation OwlKVMMenuDelegate
 
+- (void)onToggleKVM:(id)sender     { (void)sender; if (g_cb) g_cb(MB_ACTION_TOGGLE_KVM); }
 - (void)onToggleGaze:(id)sender    { (void)sender; if (g_cb) g_cb(MB_ACTION_TOGGLE_GAZE); }
 - (void)onToggleEdge:(id)sender    { (void)sender; if (g_cb) g_cb(MB_ACTION_TOGGLE_EDGE); }
 - (void)onToggleOwl:(id)sender     { (void)sender; if (g_cb) g_cb(MB_ACTION_TOGGLE_OWL); }
@@ -115,10 +123,15 @@ static NSImage *draw_owl_icon(int eye_dir) {
     g_statusMenuItem.enabled = NO;
     [menu addItem:g_statusMenuItem];
 
-    NSMenuItem *profRoot = [[NSMenuItem alloc] initWithTitle:@"Switch Profile" action:nil keyEquivalent:@""];
+    g_kvmToggleItem = [[NSMenuItem alloc] initWithTitle:@"OwlKVM: ON" action:@selector(onToggleKVM:) keyEquivalent:@""];
+    g_kvmToggleItem.target = self;
+    g_kvmToggleItem.state = NSControlStateValueOn;
+    [menu addItem:g_kvmToggleItem];
+
+    g_profRootItem = [[NSMenuItem alloc] initWithTitle:@"Switch Profile" action:nil keyEquivalent:@""];
     g_profilesMenu = [[NSMenu alloc] init];
-    profRoot.submenu = g_profilesMenu;
-    [menu addItem:profRoot];
+    g_profRootItem.submenu = g_profilesMenu;
+    [menu addItem:g_profRootItem];
 
     NSMenuItem *manageProf = [[NSMenuItem alloc] initWithTitle:@"Profiles & Role (Server / Client)..." action:@selector(onProfiles:) keyEquivalent:@"p"];
     manageProf.target = self;
@@ -140,29 +153,29 @@ static NSImage *draw_owl_icon(int eye_dir) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
-    NSMenuItem *calItem = [[NSMenuItem alloc] initWithTitle:@"Calibrate Gaze..." action:@selector(onCalibrate:) keyEquivalent:@""];
-    calItem.target = self;
-    [menu addItem:calItem];
+    g_calMenuItem = [[NSMenuItem alloc] initWithTitle:@"Calibrate Gaze..." action:@selector(onCalibrate:) keyEquivalent:@""];
+    g_calMenuItem.target = self;
+    [menu addItem:g_calMenuItem];
 
     NSMenuItem *ownerItem = [[NSMenuItem alloc] initWithTitle:@"OwlWatch Settings..." action:@selector(onOwnerSettings:) keyEquivalent:@""];
     ownerItem.target = self;
     [menu addItem:ownerItem];
 
-    NSMenuItem *clientsItem = [[NSMenuItem alloc] initWithTitle:@"Clients & Shortcuts..." action:@selector(onClients:) keyEquivalent:@""];
-    clientsItem.target = self;
-    [menu addItem:clientsItem];
+    g_clientsMenuItem = [[NSMenuItem alloc] initWithTitle:@"Clients & Shortcuts..." action:@selector(onClients:) keyEquivalent:@""];
+    g_clientsMenuItem.target = self;
+    [menu addItem:g_clientsMenuItem];
 
-    NSMenuItem *layoutItem = [[NSMenuItem alloc] initWithTitle:@"Desk Layout & Edges..." action:@selector(onLayout:) keyEquivalent:@""];
-    layoutItem.target = self;
-    [menu addItem:layoutItem];
+    g_layoutMenuItem = [[NSMenuItem alloc] initWithTitle:@"Desk Layout & Edges..." action:@selector(onLayout:) keyEquivalent:@""];
+    g_layoutMenuItem.target = self;
+    [menu addItem:g_layoutMenuItem];
 
-    NSMenuItem *extendRoot = [[NSMenuItem alloc] initWithTitle:@"Extend Display To" action:nil keyEquivalent:@""];
+    g_extendRootItem = [[NSMenuItem alloc] initWithTitle:@"Extend Display To" action:nil keyEquivalent:@""];
     g_extendMenu = [[NSMenu alloc] init];
     NSMenuItem *placeholder = [[NSMenuItem alloc] initWithTitle:@"Waiting for devices..." action:nil keyEquivalent:@""];
     placeholder.enabled = NO;
     [g_extendMenu addItem:placeholder];
-    extendRoot.submenu = g_extendMenu;
-    [menu addItem:extendRoot];
+    g_extendRootItem.submenu = g_extendMenu;
+    [menu addItem:g_extendRootItem];
 
     g_stopExtendItem = [[NSMenuItem alloc] initWithTitle:@"⏹ Stop Extending Display" action:@selector(onStopExtend:) keyEquivalent:@""];
     g_stopExtendItem.target = self;
@@ -241,6 +254,27 @@ void menubar_update_profiles(const char *json_str) {
             item.representedObject = pid;
             item.state = [pid isEqualToString:activeID] ? NSControlStateValueOn : NSControlStateValueOff;
             [g_profilesMenu addItem:item];
+        }
+    });
+}
+
+void menubar_set_kvm_enabled(bool enabled) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        g_kvmEnabled = enabled ? YES : NO;
+        if (g_kvmToggleItem) {
+            g_kvmToggleItem.title = enabled ? @"OwlKVM: ON" : @"OwlKVM: OFF (Standby)";
+            g_kvmToggleItem.state = enabled ? NSControlStateValueOn : NSControlStateValueOff;
+        }
+        BOOL hideLive = !enabled;
+        if (g_profRootItem)    g_profRootItem.hidden = hideLive;
+        if (g_gazeMenuItem)    g_gazeMenuItem.hidden = hideLive;
+        if (g_edgeMenuItem)    g_edgeMenuItem.hidden = hideLive;
+        if (g_calMenuItem)     g_calMenuItem.hidden = hideLive;
+        if (g_clientsMenuItem) g_clientsMenuItem.hidden = hideLive;
+        if (g_layoutMenuItem)  g_layoutMenuItem.hidden = hideLive;
+        if (g_extendRootItem)  g_extendRootItem.hidden = hideLive;
+        if (hideLive && g_stopExtendItem) {
+            g_stopExtendItem.hidden = YES;
         }
     });
 }
