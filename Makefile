@@ -5,12 +5,12 @@ test:
 
 build-mac:
 	mkdir -p bin
-	go build -o bin/owlkvm-darwin ./cmd/lankvm
+	CGO_ENABLED=1 CGO_CFLAGS="-mmacosx-version-min=13.0" CGO_LDFLAGS="-mmacosx-version-min=13.0" go build -o bin/owlkvm-darwin ./cmd/lankvm
 
 build-mac-universal:
 	mkdir -p bin
-	CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-arch arm64" CGO_LDFLAGS="-arch arm64" go build -o bin/owlkvm-darwin-arm64 ./cmd/lankvm
-	CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CGO_CFLAGS="-arch x86_64" CGO_LDFLAGS="-arch x86_64" go build -o bin/owlkvm-darwin-amd64 ./cmd/lankvm
+	CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 CGO_CFLAGS="-arch arm64 -mmacosx-version-min=13.0" CGO_LDFLAGS="-arch arm64 -mmacosx-version-min=13.0" go build -o bin/owlkvm-darwin-arm64 ./cmd/lankvm
+	CGO_ENABLED=1 GOOS=darwin GOARCH=amd64 CGO_CFLAGS="-arch x86_64 -mmacosx-version-min=13.0" CGO_LDFLAGS="-arch x86_64 -mmacosx-version-min=13.0" go build -o bin/owlkvm-darwin-amd64 ./cmd/lankvm
 	lipo -create -output bin/owlkvm-darwin-universal bin/owlkvm-darwin-arm64 bin/owlkvm-darwin-amd64
 
 build-mac-app: build-mac
