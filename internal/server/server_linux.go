@@ -98,9 +98,10 @@ type Server struct {
 	suppressedKeys   map[uint16]bool
 
 	// 2D multi-monitor layout & mouse edge-switching state
-	localMonitors  []protocol.MonitorRect
-	clientMonitors map[string][]protocol.MonitorRect
-	warper         *localCursorWarper
+	localMonitors        []protocol.MonitorRect
+	clientMonitors       map[string][]protocol.MonitorRect
+	extendedLocalMonitor string // local monitor currently lent out as remote Extended Display
+	warper               *localCursorWarper
 	wlEdges        *waylandEdgeDetector
 	cursorX        float64
 	cursorY        float64
@@ -425,8 +426,38 @@ func (s *Server) warpRemoteCursor(target string, x, y float64) {
 	if target == "local" {
 		s.mu.Lock()
 		mons := s.monitorsForLocked("local")
+		extMon := s.extendedLocalMonitor
 		s.mu.Unlock()
 		lw, lh := layout.BoundingBox(mons)
+		// If a local monitor is currently hosting a remote Extended Display (e.g. DP-1)
+		// and Pop!_OS has another monitor (e.g. HDMI-A-1), land the cursor directly on
+		// the remaining Pop!_OS monitor instead of behind the fullscreen extended display!
+		if extMon != "" && len(mons) > 1 {
+			inExt := false
+			var other *protocol.MonitorRect
+			for i := range mons {
+				m := &mons[i]
+				if m.Name == extMon {
+					if x >= float64(m.X) && x < float64(m.X+m.Width) {
+						inExt = true
+					}
+				} else if other == nil {
+					other = m
+				}
+			}
+			if inExt && other != nil {
+				if x < float64(other.X) {
+					x = float64(other.X) + 6
+				} else {
+					x = float64(other.X+other.Width) - 6
+				}
+				if y < float64(other.Y) {
+					y = float64(other.Y) + 6
+				} else if y >= float64(other.Y+other.Height) {
+					y = float64(other.Y+other.Height) - 6
+				}
+			}
+		}
 		s.warper.WarpTo(x, y, lw, lh)
 		return
 	}
@@ -520,58 +551,60 @@ func (s *Server) checkServerEdgeCrossing(dx, dy float64) bool {
 	// If connected to Wayland compositor (COSMIC/wlroots), use pixel-exact 1px edge barriers
 	// instead of dead-reckoning — eliminates all DPI/acceleration drift completely!
 	if cur == "local" && s.wlEdges.Connected() {
-		edge, lx, ly, active := s.wlEdges.ActiveEdge()
+		edge, lx, ly, instant, active := s.wlEdges.ActiveEdge()
 		if !active {
 			s.edgePushEdge = ""
 			s.edgePushAcc = 0
 			s.mu.Unlock()
 			return false
 		}
-		var push float64
-		switch edge {
-		case "left":
-			if dx < 0 {
-				push = -dx
-			} else if dx > 0 {
-				s.edgePushAcc = 0
+		if !instant {
+			var push float64
+			switch edge {
+			case "left":
+				if dx < 0 {
+					push = -dx
+				} else if dx > 0 {
+					s.edgePushAcc = 0
+				}
+			case "right":
+				if dx > 0 {
+					push = dx
+				} else if dx < 0 {
+					s.edgePushAcc = 0
+				}
+			case "top":
+				if dy < 0 {
+					push = -dy
+				} else if dy > 0 {
+					s.edgePushAcc = 0
+				}
+			case "bottom":
+				if dy > 0 {
+					push = dy
+				} else if dy < 0 {
+					s.edgePushAcc = 0
+				}
 			}
-		case "right":
-			if dx > 0 {
-				push = dx
-			} else if dx < 0 {
-				s.edgePushAcc = 0
+			if push <= 0 {
+				s.mu.Unlock()
+				return false
 			}
-		case "top":
-			if dy < 0 {
-				push = -dy
-			} else if dy > 0 {
+			if s.edgePushEdge != edge || now.Sub(s.edgePushLast) > 220*time.Millisecond {
+				s.edgePushEdge = edge
 				s.edgePushAcc = 0
+				s.edgePushStart = now
 			}
-		case "bottom":
-			if dy > 0 {
-				push = dy
-			} else if dy < 0 {
-				s.edgePushAcc = 0
+			s.edgePushLast = now
+			s.edgePushAcc += push
+			thresh := float64(s.cfg.Layout.EdgeResistance)
+			if thresh <= 0 {
+				thresh = 45
 			}
-		}
-		if push <= 0 {
-			s.mu.Unlock()
-			return false
-		}
-		if s.edgePushEdge != edge || now.Sub(s.edgePushLast) > 220*time.Millisecond {
-			s.edgePushEdge = edge
-			s.edgePushAcc = 0
-			s.edgePushStart = now
-		}
-		s.edgePushLast = now
-		s.edgePushAcc += push
-		thresh := float64(s.cfg.Layout.EdgeResistance)
-		if thresh <= 0 {
-			thresh = 45
-		}
-		if s.edgePushAcc < thresh {
-			s.mu.Unlock()
-			return false
+			if s.edgePushAcc < thresh {
+				s.mu.Unlock()
+				return false
+			}
 		}
 		st := s.buildLayoutStateLocked()
 		dest, ex, ey, ok := layout.FindNeighbor(st.Devices, cur, edge, lx, ly)
@@ -1556,6 +1589,7 @@ func (s *Server) handleClient(conn net.Conn) {
 			if err := json.Unmarshal(frame.Payload, &req); err == nil {
 				monX, monY := 0, 0
 				s.mu.Lock()
+				s.extendedLocalMonitor = req.TargetMonitor
 				for _, m := range s.localMonitors {
 					if m.Name == req.TargetMonitor {
 						monX, monY = m.X, m.Y
@@ -1563,12 +1597,17 @@ func (s *Server) handleClient(conn net.Conn) {
 					}
 				}
 				s.mu.Unlock()
+				s.wlEdges.SetExcludedMonitor(req.TargetMonitor)
 				log.Printf("[extend] starting viewer on Linux for %s -> %s (%dx%d @ %d,%d %dfps)",
 					clientName, req.TargetMonitor, req.Width, req.Height, monX, monY, req.FPS)
 				display.OpenViewerOnMonitor(
 					fmt.Sprintf("OwlKVM — %s Extended Display (%s)", strings.ToUpper(clientName), req.TargetMonitor),
 					monX, monY, req.Width, req.Height,
 					func() {
+						s.mu.Lock()
+						s.extendedLocalMonitor = ""
+						s.mu.Unlock()
+						s.wlEdges.SetExcludedMonitor("")
 						log.Printf("[extend] Linux viewer closed; notifying %q to stop virtual display", clientName)
 						_ = rc.send(protocol.MsgExtendStop, nil)
 					},
@@ -1576,6 +1615,10 @@ func (s *Server) handleClient(conn net.Conn) {
 			}
 		case protocol.MsgExtendStop:
 			log.Printf("[extend] stop requested by %q", clientName)
+			s.mu.Lock()
+			s.extendedLocalMonitor = ""
+			s.mu.Unlock()
+			s.wlEdges.SetExcludedMonitor("")
 			display.CloseViewer()
 		case protocol.MsgVideoFrame:
 			display.PushVideoFrame(frame.Payload)

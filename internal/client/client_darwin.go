@@ -710,11 +710,6 @@ func (c *Client) pokeUserActivity(force bool) {
 }
 
 func (c *Client) checkEdgeCross(conn net.Conn, edgeCode int, isHoriz bool, delta, nx, ny float64) {
-	// While extending MacBook onto Pop!_OS, suppress Mac edge-crossing so moving between
-	// Built-in Retina and Extended Display never triggers a virtual edge loop!
-	if c.extendActive.Load() {
-		return
-	}
 	if edgeCode == 0 {
 		// Only reset edge push when moving back along the same axis (ignore perpendicular wiggle).
 		if c.edgePushCode != 0 {
@@ -730,9 +725,31 @@ func (c *Client) checkEdgeCross(conn net.Conn, edgeCode int, isHoriz bool, delta
 	c.statusMu.Lock()
 	enabled := c.layoutState.EdgeEnabled
 	thresh := float64(c.layoutState.EdgeResistance)
+	// Map coordinates cleanly into our server-reported layout bounding box when extending
+	// (the virtual display expands macOS's local union rect beyond the server's saved box).
+	var maxW, maxH float64
+	for _, d := range c.layoutState.Devices {
+		if d.Name == c.cfg.Name {
+			for _, m := range d.Monitors {
+				if float64(m.X+m.Width) > maxW {
+					maxW = float64(m.X + m.Width)
+				}
+				if float64(m.Y+m.Height) > maxH {
+					maxH = float64(m.Y + m.Height)
+				}
+			}
+			break
+		}
+	}
 	c.statusMu.Unlock()
 	if !enabled || time.Since(c.lastEdgeCross) < 350*time.Millisecond {
 		return
+	}
+	if maxW > 0 && nx > maxW-1 {
+		nx = maxW - 1
+	}
+	if maxH > 0 && ny > maxH-1 {
+		ny = maxH - 1
 	}
 	if thresh <= 0 {
 		thresh = 35
@@ -1058,7 +1075,55 @@ func (c *Client) runSession(ctx context.Context) error {
 		case protocol.MsgWarpCursor:
 			var wp protocol.WarpCursorEvent
 			if err := json.Unmarshal(frame.Payload, &wp); err == nil {
-				C.cg_warp_cursor(C.double(wp.X), C.double(wp.Y))
+				wx, wy := wp.X, wp.Y
+				// When extending onto a remote display, scale warp coordinates from our saved
+				// server layout box onto the full active macOS union (Built-in + Extended Display)
+				// so returning from Pop!_OS lands right on the outer edge of the Extended Display!
+				if c.extendActive.Load() {
+					var savedW, savedH float64
+					c.statusMu.Lock()
+					for _, d := range c.layoutState.Devices {
+						if d.Name == c.cfg.Name {
+							for _, m := range d.Monitors {
+								if float64(m.X+m.Width) > savedW {
+									savedW = float64(m.X + m.Width)
+								}
+								if float64(m.Y+m.Height) > savedH {
+									savedH = float64(m.Y + m.Height)
+								}
+							}
+							break
+						}
+					}
+					c.statusMu.Unlock()
+					var rects [16]C.cg_display_rect
+					n := int(C.cg_get_displays(&rects[0], 16))
+					if n > 0 && savedW > 0 && savedH > 0 {
+						minX, minY := int(rects[0].x), int(rects[0].y)
+						maxX, maxY := int(rects[0].x+rects[0].width), int(rects[0].y+rects[0].height)
+						for i := 1; i < n; i++ {
+							if int(rects[i].x) < minX {
+								minX = int(rects[i].x)
+							}
+							if int(rects[i].y) < minY {
+								minY = int(rects[i].y)
+							}
+							if int(rects[i].x+rects[i].width) > maxX {
+								maxX = int(rects[i].x + rects[i].width)
+							}
+							if int(rects[i].y+rects[i].height) > maxY {
+								maxY = int(rects[i].y + rects[i].height)
+							}
+						}
+						unionW := float64(maxX - minX)
+						unionH := float64(maxY - minY)
+						if unionW > 0 && unionH > 0 {
+							wx = (wp.X / savedW) * unionW
+							wy = (wp.Y / savedH) * unionH
+						}
+					}
+				}
+				C.cg_warp_cursor(C.double(wx), C.double(wy))
 			}
 		case protocol.MsgExtendStop:
 			c.StopExtendDisplay()

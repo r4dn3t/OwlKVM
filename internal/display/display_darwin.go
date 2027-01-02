@@ -4,7 +4,7 @@ package display
 
 /*
 #cgo CFLAGS: -fobjc-arc
-#cgo LDFLAGS: -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework IOSurface -framework ScreenCaptureKit -framework VideoToolbox -framework QuartzCore
+#cgo LDFLAGS: -framework AppKit -framework AVFoundation -framework CoreGraphics -framework CoreMedia -framework CoreVideo -framework IOKit -framework IOSurface -framework ScreenCaptureKit -framework VideoToolbox -framework QuartzCore
 #include "display_darwin.h"
 #include <stdlib.h>
 

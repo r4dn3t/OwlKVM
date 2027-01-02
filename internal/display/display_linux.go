@@ -36,6 +36,12 @@ func waylandSessionEnv() []string {
 			}
 		}
 	}
+	if os.Getenv("DBUS_SESSION_BUS_ADDRESS") == "" {
+		busPath := filepath.Join(runtimeDir, "bus")
+		if _, err := os.Stat(busPath); err == nil {
+			env = append(env, "DBUS_SESSION_BUS_ADDRESS=unix:path="+busPath)
+		}
+	}
 	return env
 }
 
@@ -52,9 +58,30 @@ import gi
 gi.require_version("Gtk", "3.0")
 gi.require_version("Gdk", "3.0")
 gi.require_version("Gst", "1.0")
-from gi.repository import Gtk, Gdk, Gst, GLib
+from gi.repository import Gtk, Gdk, Gst, GLib, Gio
 
 Gst.init(None)
+
+# Prevent screen blanking / idle sleep on COSMIC, GNOME, KDE while Extended Display is active.
+inhibit_bus = None
+inhibit_cookie = None
+try:
+    inhibit_bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    res = inhibit_bus.call_sync(
+        "org.freedesktop.ScreenSaver",
+        "/org/freedesktop/ScreenSaver",
+        "org.freedesktop.ScreenSaver",
+        "Inhibit",
+        GLib.Variant("(ss)", ("OwlKVM", "Extended Display Active")),
+        GLib.VariantType("(u)"),
+        Gio.DBusCallFlags.NONE,
+        2000,
+        None,
+    )
+    inhibit_cookie = res.unpack()[0]
+except Exception as e:
+    sys.stderr.write(f"[owlkvm-viewer] idle inhibit warning: {e}\n")
+    sys.stderr.flush()
 
 title = sys.argv[1]
 target_x = int(sys.argv[2])
@@ -97,6 +124,21 @@ def on_quit(*_):
         pipe.set_state(Gst.State.NULL)
     except Exception:
         pass
+    if inhibit_bus is not None and inhibit_cookie is not None:
+        try:
+            inhibit_bus.call_sync(
+                "org.freedesktop.ScreenSaver",
+                "/org/freedesktop/ScreenSaver",
+                "org.freedesktop.ScreenSaver",
+                "UnInhibit",
+                GLib.Variant("(u)", (inhibit_cookie,)),
+                None,
+                Gio.DBusCallFlags.NONE,
+                1000,
+                None,
+            )
+        except Exception:
+            pass
     Gtk.main_quit()
 
 win.connect("destroy", on_quit)

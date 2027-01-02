@@ -6,6 +6,7 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <IOSurface/IOSurface.h>
 #import <ScreenCaptureKit/ScreenCaptureKit.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -350,6 +351,7 @@ static CMVideoFormatDescriptionRef g_fmtDesc = NULL;
 static NSData *g_spsData = nil;
 static NSData *g_ppsData = nil;
 static display_viewer_closed_cb g_viewerCloseCB = NULL;
+static IOPMAssertionID g_viewerSleepAssert = 0;
 
 @interface OwlViewerDelegate : NSObject <NSWindowDelegate>
 @end
@@ -393,6 +395,13 @@ void display_viewer_open(const char *title, int width, int height, display_viewe
             [g_viewerWin center];
         }
         g_viewerWin.title = winTitle;
+        if (g_viewerSleepAssert == 0) {
+            IOPMAssertionCreateWithName(
+                kIOPMAssertionTypePreventUserIdleDisplaySleep,
+                kIOPMAssertionLevelOn,
+                CFSTR("OwlKVM Extended Display Active"),
+                &g_viewerSleepAssert);
+        }
         [NSApp activateIgnoringOtherApps:YES];
         [g_viewerWin makeKeyAndOrderFront:nil];
     });
@@ -494,6 +503,10 @@ void display_viewer_close(void) {
         if (g_fmtDesc) {
             CFRelease(g_fmtDesc);
             g_fmtDesc = NULL;
+        }
+        if (g_viewerSleepAssert != 0) {
+            IOPMAssertionRelease(g_viewerSleepAssert);
+            g_viewerSleepAssert = 0;
         }
         g_spsData = nil;
         g_ppsData = nil;

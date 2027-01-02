@@ -23,16 +23,42 @@ import (
 // cosmic-comp delivers pixel-exact wl_pointer.enter/motion/leave events whenever the real
 // cursor physically touches an outer monitor edge — eliminating all DPI/acceleration drift.
 type waylandEdgeDetector struct {
-	mu        sync.Mutex
-	connected bool
-	active    bool
-	edge      string  // "left", "right", "top", "bottom"
-	localX    float64 // device-local X (normalized across all local monitors)
-	localY    float64 // device-local Y
+	mu              sync.Mutex
+	connected       bool
+	active          bool
+	instant         bool    // true when cursor entered a borrowed Extended Display portal
+	edge            string  // "left", "right", "top", "bottom"
+	localX          float64 // device-local X (normalized across all local monitors)
+	localY          float64 // device-local Y
+	excludedMonitor string  // monitor currently hosted as a remote Extended Display
+	activeRaw       *net.UnixConn
+	reloadRequested bool
 }
 
 func newWaylandEdgeDetector() *waylandEdgeDetector {
 	return &waylandEdgeDetector{}
+}
+
+// SetExcludedMonitor excludes a monitor currently being used as a remote Extended Display
+// so pixel-exact edge barriers move to the remaining local monitor(s) immediately.
+func (w *waylandEdgeDetector) SetExcludedMonitor(name string) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	if w.excludedMonitor == name {
+		w.mu.Unlock()
+		return
+	}
+	w.excludedMonitor = name
+	w.reloadRequested = true
+	w.active = false
+	w.edge = ""
+	raw := w.activeRaw
+	w.mu.Unlock()
+	if raw != nil {
+		_ = raw.Close()
+	}
 }
 
 func (w *waylandEdgeDetector) Connected() bool {
@@ -44,16 +70,16 @@ func (w *waylandEdgeDetector) Connected() bool {
 	return w.connected
 }
 
-func (w *waylandEdgeDetector) ActiveEdge() (edge string, x, y float64, ok bool) {
+func (w *waylandEdgeDetector) ActiveEdge() (edge string, x, y float64, instant bool, ok bool) {
 	if w == nil {
-		return "", 0, 0, false
+		return "", 0, 0, false, false
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.connected || !w.active {
-		return "", 0, 0, false
+		return "", 0, 0, false, false
 	}
-	return w.edge, w.localX, w.localY, true
+	return w.edge, w.localX, w.localY, w.instant, true
 }
 
 func (w *waylandEdgeDetector) ClearActive() {
@@ -62,6 +88,7 @@ func (w *waylandEdgeDetector) ClearActive() {
 	}
 	w.mu.Lock()
 	w.active = false
+	w.instant = false
 	w.edge = ""
 	w.mu.Unlock()
 }
@@ -102,9 +129,15 @@ func (w *waylandEdgeDetector) Run(ctx context.Context, getMonitors func() []prot
 		w.mu.Lock()
 		w.connected = false
 		w.active = false
+		w.activeRaw = nil
+		reloading := w.reloadRequested
+		w.reloadRequested = false
 		w.mu.Unlock()
 		if ctx.Err() != nil {
 			return
+		}
+		if reloading {
+			continue
 		}
 		log.Printf("[wayland-edges] disconnected (%v); retrying in 3s...", err)
 		select {
@@ -178,6 +211,7 @@ type wlEdgeStrip struct {
 	edge           string // "left", "right", "top", "bottom"
 	width          int
 	height         int
+	instant        bool
 }
 
 func (w *waylandEdgeDetector) runOnce(ctx context.Context, sockPath string, getMonitors func() []protocol.MonitorRect) error {
@@ -186,6 +220,10 @@ func (w *waylandEdgeDetector) runOnce(ctx context.Context, sockPath string, getM
 		return err
 	}
 	defer raw.Close()
+	w.mu.Lock()
+	w.activeRaw = raw
+	excludedMon := w.excludedMonitor
+	w.mu.Unlock()
 
 	go func() {
 		<-ctx.Done()
@@ -227,14 +265,15 @@ func (w *waylandEdgeDetector) runOnce(ctx context.Context, sockPath string, getM
 		}
 		createdStrips = true
 
-		// Compute bounding box normalization origin across all Wayland outputs
+		// Compute bounding box normalization origin across ALL Wayland outputs so normal
+		// outer edges keep their exact saved 2D layout coordinates.
+		var allSized []*wlOutputInfo
 		first := true
-		var outList []*wlOutputInfo
 		for _, o := range outputs {
 			if o.w <= 0 || o.h <= 0 {
 				continue
 			}
-			outList = append(outList, o)
+			allSized = append(allSized, o)
 			if first {
 				minOutX, minOutY = o.x, o.y
 				first = false
@@ -246,6 +285,22 @@ func (w *waylandEdgeDetector) runOnce(ctx context.Context, sockPath string, getM
 					minOutY = o.y
 				}
 			}
+		}
+		if len(allSized) == 0 {
+			return fmt.Errorf("no sized Wayland outputs")
+		}
+		var outList []*wlOutputInfo
+		var borrowedOut *wlOutputInfo
+		for _, o := range allSized {
+			if excludedMon != "" && len(allSized) > 1 && o.name == excludedMon {
+				borrowedOut = o
+				continue
+			}
+			outList = append(outList, o)
+		}
+		if len(outList) == 0 {
+			outList = allSized
+			borrowedOut = nil
 		}
 		if len(outList) == 0 {
 			return fmt.Errorf("no sized Wayland outputs")
@@ -259,7 +314,7 @@ func (w *waylandEdgeDetector) runOnce(ctx context.Context, sockPath string, getM
 
 		// Helper: check if another local monitor touches this edge (skip shared internal seams!)
 		hasInternalNeighbor := func(o *wlOutputInfo, edge string) bool {
-			for _, other := range outList {
+			for _, other := range allSized {
 				if other == o {
 					continue
 				}
@@ -344,6 +399,55 @@ func (w *waylandEdgeDetector) runOnce(ctx context.Context, sockPath string, getM
 				stripsByLayer[lsID] = st
 				stripCount++
 			}
+		}
+
+		// If a local monitor is currently lent out as a remote Extended Display (e.g. DP-1),
+		// cover it with a full-screen transparent instant-switch portal overlay: the very
+		// millisecond Pop!_OS's cursor crosses 1px from the remaining monitor (e.g. HDMI-A-1)
+		// onto the borrowed display, control immediately switches back to the remote host!
+		if borrowedOut != nil && len(outList) > 0 {
+			ref := outList[0]
+			portalEdge := "left"
+			if borrowedOut.x >= ref.x+ref.w {
+				portalEdge = "right"
+			} else if borrowedOut.y+borrowedOut.h <= ref.y {
+				portalEdge = "top"
+			} else if borrowedOut.y >= ref.y+ref.h {
+				portalEdge = "bottom"
+			}
+			surfID := wc.allocID()
+			if err := wc.send(compositorID, 0, wlPackU32s(surfID)); err != nil {
+				return err
+			}
+			lsID := wc.allocID()
+			var lp []byte
+			lp = append(lp, wlPackU32s(lsID, surfID, borrowedOut.objID, layerOverlay)...)
+			lp = append(lp, wlPackString("owlkvm-extend-portal")...)
+			if err := wc.send(layerShellID, 0, lp); err != nil {
+				return err
+			}
+			_ = wc.send(lsID, 0, wlPackU32s(uint32(borrowedOut.w), uint32(borrowedOut.h)))
+			_ = wc.send(lsID, 1, wlPackU32s(anchorTop|anchorBottom|anchorLeft|anchorRight))
+			_ = wc.send(lsID, 2, wlPackU32s(^uint32(0))) // -1 int32
+			_ = wc.send(lsID, 4, wlPackU32s(0))
+			_ = wc.send(surfID, 6, nil)
+
+			vpID := wc.allocID()
+			_ = wc.send(viewporterID, 1, wlPackU32s(vpID, surfID))
+
+			st := &wlEdgeStrip{
+				surfaceID:      surfID,
+				layerSurfaceID: lsID,
+				viewportID:     vpID,
+				output:         borrowedOut,
+				edge:           portalEdge,
+				width:          borrowedOut.w,
+				height:         borrowedOut.h,
+				instant:        true,
+			}
+			stripsBySurf[surfID] = st
+			stripsByLayer[lsID] = st
+			stripCount++
 		}
 
 		w.mu.Lock()
@@ -508,6 +612,7 @@ func (w *waylandEdgeDetector) runOnce(ctx context.Context, sockPath string, getM
 						lx, ly := stripToLocal(st, sx, sy, minOutX, minOutY)
 						w.mu.Lock()
 						w.active = true
+						w.instant = st.instant
 						w.edge = st.edge
 						w.localX = lx
 						w.localY = ly
@@ -517,6 +622,7 @@ func (w *waylandEdgeDetector) runOnce(ctx context.Context, sockPath string, getM
 			case 1: // leave
 				w.mu.Lock()
 				w.active = false
+				w.instant = false
 				w.edge = ""
 				w.mu.Unlock()
 			case 2: // motion along the 1px edge strip

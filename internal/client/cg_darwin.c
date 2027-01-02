@@ -173,22 +173,23 @@ int cg_mouse_move(double dx, double dy, uint32_t buttons_mask, uint64_t flags, d
 
     CGPoint raw = CGPointMake(g_pos_x + dx, g_pos_y + dy);
     int hit_edge = 0;
-    bool inside = false;
-    for (uint32_t i = 0; i < g_display_count; i++) {
-        if (CGRectContainsPoint(g_displays[i], raw)) {
-            inside = true;
-            break;
-        }
-    }
-    if (!inside && g_display_count > 0) {
-        double adx = dx < 0 ? -dx : dx;
-        double ady = dy < 0 ? -dy : dy;
-        if (adx >= ady) {
-            if (dx < 0) hit_edge = 1;      // left
-            else if (dx > 0) hit_edge = 2; // right
-        } else {
-            if (dy < 0) hit_edge = 3;      // top
-            else if (dy > 0) hit_edge = 4; // bottom
+    if (g_display_count > 0) {
+        // Only trigger an edge-cross when pushing past the TRUE OUTER boundary of the
+        // combined display union (so moving between Built-in & Extended Display across
+        // an internal notch never fires a false edge-cross, while pushing past the outer
+        // edge of either display smoothly exits to the neighboring computer!).
+        double minX = CGRectGetMinX(g_union_rect);
+        double maxX = CGRectGetMaxX(g_union_rect);
+        double minY = CGRectGetMinY(g_union_rect);
+        double maxY = CGRectGetMaxY(g_union_rect);
+        if (raw.x < minX && dx < 0) {
+            hit_edge = 1; // left
+        } else if (raw.x >= maxX && dx > 0) {
+            hit_edge = 2; // right
+        } else if (raw.y < minY && dy < 0) {
+            hit_edge = 3; // top
+        } else if (raw.y >= maxY && dy > 0) {
+            hit_edge = 4; // bottom
         }
     }
 
