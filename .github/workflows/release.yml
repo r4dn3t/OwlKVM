@@ -13,20 +13,28 @@ jobs:
   test-linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (SHA-256 compatible)
+        run: |
+          git clone --depth=1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout "${{ github.sha }}"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: "stable"
       - run: go test -v ./...
       - run: make build-linux build-pi
 
   build-macos:
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout (SHA-256 compatible)
+        run: |
+          git clone --depth=1 "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+          git fetch --depth=1 origin "${{ github.sha }}"
+          git checkout "${{ github.sha }}"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: "stable"
       - run: go test -v ./...
       - run: make build-mac-dmg
       - uses: actions/upload-artifact@v4
@@ -39,12 +47,14 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Checkout full history (SHA-256 compatible)
+        run: |
+          git clone "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
+          git fetch --tags origin
+          git checkout "${{ github.ref_name }}"
       - uses: actions/setup-go@v5
         with:
-          go-version-file: go.mod
+          go-version: "stable"
       - uses: goreleaser/goreleaser-action@v6
         with:
           version: "~> v2"

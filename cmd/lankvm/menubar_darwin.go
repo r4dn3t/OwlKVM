@@ -396,6 +396,25 @@ func runMenubar(ctx context.Context, cfgPath string) {
 		},
 	)
 	hudSrv.SetProfilesCallbacks(pr.getStore, pr.applyStore)
+	exePath, _ := os.Executable()
+	hudSrv.SetSystemCallback(func(action string) (map[string]any, error) {
+		switch action {
+		case "toggle_login":
+			on := menubar.ToggleLaunchAtLogin(exePath, profilesPath)
+			return map[string]any{"launch_at_login": on}, nil
+		case "open_a11y":
+			_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility").Start()
+		case "open_cam":
+			_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_Camera").Start()
+		case "open_screen":
+			_ = exec.Command("open", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture").Start()
+		case "open_config":
+			_ = exec.Command("open", profilesPath).Start()
+		}
+		return map[string]any{
+			"launch_at_login": menubar.IsLaunchAtLoginEnabled(),
+		}, nil
+	})
 
 	pr.mu.Lock()
 	if err := pr.startActiveLocked(); err != nil {
@@ -403,7 +422,6 @@ func runMenubar(ctx context.Context, cfgPath string) {
 	}
 	pr.mu.Unlock()
 
-	exePath, _ := os.Executable()
 	menubar.Run(menubar.Handlers{
 		OnToggleKVM: func() {
 			pr.toggleKVM()
@@ -465,7 +483,7 @@ func runMenubar(ctx context.Context, cfgPath string) {
 		},
 		OnProfiles: func() {
 			if url, err := hudSrv.EnsureStarted(); err == nil {
-				menubar.OpenWebView(url+"/profiles", "OwlKVM — Profiles & Role")
+				menubar.OpenWebView(url+"/settings", "OwlKVM Settings")
 			}
 		},
 		OnSwitchProfile: func(profileID string) {

@@ -32,6 +32,7 @@ type Server struct {
 	updateLayout  func(protocol.LayoutUpdate) error
 	getProfiles   func() config.ProfileStore
 	applyProfiles func(config.ProfileStore) error
+	systemAction  func(action string) (map[string]any, error)
 
 	mu   sync.Mutex
 	addr string
@@ -84,8 +85,10 @@ func (s *Server) EnsureStarted() (string, error) {
 	mux.HandleFunc("/clients", s.handleClientsPage)
 	mux.HandleFunc("/layout", s.handleLayoutPage)
 	mux.HandleFunc("/profiles", s.handleProfilesPage)
+	mux.HandleFunc("/settings", s.handleSettingsPage)
 	mux.HandleFunc("/api/profiles", s.handleProfilesAPI)
 	mux.HandleFunc("/api/profiles/save", s.handleProfilesSaveAPI)
+	mux.HandleFunc("/api/system", s.handleSystemAPI)
 	mux.HandleFunc("/api/state", s.handleState)
 	mux.HandleFunc("/api/calibrate", s.handleCalibrate)
 	mux.HandleFunc("/api/settings", s.handleSettings)
