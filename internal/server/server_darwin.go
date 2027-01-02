@@ -6,7 +6,7 @@ package server
 #cgo LDFLAGS: -framework CoreGraphics -framework ApplicationServices -framework CoreFoundation
 #include "tap_darwin.h"
 
-extern bool goTapEventCallback(int kind, uint16_t code, int32_t value, int32_t dx, int32_t dy);
+extern bool goTapEventCallback(int kind, uint16_t code, int32_t value, int32_t dx, int32_t dy, double cx, double cy);
 static int c_tap_start_bridge(void) {
     return tap_start(goTapEventCallback);
 }
@@ -14,6 +14,7 @@ static int c_tap_start_bridge(void) {
 import "C"
 
 import (
+	"bufio"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -29,6 +30,8 @@ import (
 	"lankvm/internal/clipboard"
 	"lankvm/internal/config"
 	"lankvm/internal/discovery"
+	"lankvm/internal/display"
+	"lankvm/internal/layout"
 	"lankvm/internal/protocol"
 	"lankvm/internal/tlsutil"
 )
@@ -61,11 +64,17 @@ type Server struct {
 	hotkey  *HotkeyDetector
 	clip    *clipboard.DarwinClipboard
 
-	mu           sync.Mutex
-	activeTarget string
-	grabbed      bool
-	clients      map[string]*remoteClient
-	modState     map[uint16]bool
+	mu             sync.Mutex
+	activeTarget   string
+	grabbed        bool
+	clients        map[string]*remoteClient
+	modState       map[uint16]bool
+	localMonitors  []protocol.MonitorRect
+	clientMonitors map[string][]protocol.MonitorRect
+	edgePushEdge   string
+	edgePushAcc    float64
+	lastEdgeSwitch time.Time
+	statusFn       func(listenAddr, activeTarget string, edgeOn bool, clients []protocol.DeviceLayoutNode)
 }
 
 var (
@@ -81,15 +90,24 @@ func New(cfg config.ServerConfig, cfgPath string) (*Server, error) {
 	if cfg.Clients == nil {
 		cfg.Clients = make(map[string]config.ClientEntry)
 	}
-	return &Server{
-		cfg:          cfg,
-		cfgPath:      cfgPath,
-		hotkey:       hk,
-		clip:         &clipboard.DarwinClipboard{},
-		activeTarget: "local",
-		clients:      make(map[string]*remoteClient),
-		modState:     make(map[uint16]bool),
-	}, nil
+	if cfg.Layout.Devices == nil {
+		cfg.Layout.Devices = make(map[string]config.LayoutDevicePos)
+	}
+	if cfg.Layout.EdgeResistance <= 0 {
+		cfg.Layout.EdgeResistance = 35
+	}
+	s := &Server{
+		cfg:            cfg,
+		cfgPath:        cfgPath,
+		hotkey:         hk,
+		clip:           &clipboard.DarwinClipboard{},
+		activeTarget:   "local",
+		clients:        make(map[string]*remoteClient),
+		modState:       make(map[uint16]bool),
+		clientMonitors: make(map[string][]protocol.MonitorRect),
+	}
+	s.refreshLocalMonitors()
+	return s, nil
 }
 
 func DiscoverDevices(patterns []string) ([]string, error) {
@@ -98,10 +116,250 @@ func DiscoverDevices(patterns []string) ([]string, error) {
 
 func normalizeTarget(t string) string {
 	t = strings.ToLower(strings.TrimSpace(t))
-	if t == "" || t == "mac" {
+	if t == "" {
 		return "local"
 	}
 	return t
+}
+
+func (s *Server) SetStatusHandler(fn func(listenAddr, activeTarget string, edgeOn bool, clients []protocol.DeviceLayoutNode)) {
+	s.mu.Lock()
+	s.statusFn = fn
+	s.mu.Unlock()
+	s.notifyStatus()
+}
+
+func (s *Server) notifyStatus() {
+	s.mu.Lock()
+	fn := s.statusFn
+	listen := s.cfg.Listen
+	active := s.activeTarget
+	edgeOn := s.cfg.Layout.EdgeEnabled
+	st := s.buildLayoutStateLocked()
+	s.mu.Unlock()
+	if fn != nil {
+		go fn(listen, active, edgeOn, st.Devices)
+	}
+}
+
+func (s *Server) refreshLocalMonitors() {
+	var rects [16]C.tap_display_rect
+	n := int(C.tap_get_displays(&rects[0], 16))
+	var raw []protocol.MonitorRect
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("Display %d", i+1)
+		if bool(rects[i].primary) {
+			name = "Built-in / Main"
+		}
+		raw = append(raw, protocol.MonitorRect{
+			Name:    name,
+			X:       int(rects[i].x),
+			Y:       int(rects[i].y),
+			Width:   int(rects[i].width),
+			Height:  int(rects[i].height),
+			Primary: bool(rects[i].primary),
+		})
+	}
+	if len(raw) == 0 {
+		raw = []protocol.MonitorRect{{Name: "Display 1", Width: 1920, Height: 1080, Primary: true}}
+	}
+	s.mu.Lock()
+	s.localMonitors = layout.NormalizeMonitors(raw)
+	s.mu.Unlock()
+}
+
+func (s *Server) monitorsForLocked(name string) []protocol.MonitorRect {
+	if name == "local" {
+		if len(s.localMonitors) > 0 {
+			return s.localMonitors
+		}
+		return []protocol.MonitorRect{{Name: "Display 1", Width: 1920, Height: 1080, Primary: true}}
+	}
+	if m, ok := s.clientMonitors[name]; ok && len(m) > 0 {
+		return m
+	}
+	return []protocol.MonitorRect{{Name: "Display 1", Width: 1920, Height: 1080, Primary: true}}
+}
+
+func (s *Server) buildLayoutStateLocked() protocol.LayoutState {
+	seen := make(map[string]bool)
+	var names []string
+	add := func(n string) {
+		n = normalizeTarget(n)
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	add("local")
+	for _, t := range s.cfg.Targets {
+		add(t)
+	}
+	for name := range s.cfg.Clients {
+		add(name)
+	}
+	for name := range s.clients {
+		add(name)
+	}
+
+	nodes := make([]protocol.DeviceLayoutNode, 0, len(names))
+	for _, n := range names {
+		mons := s.monitorsForLocked(n)
+		online := n == "local"
+		if !online {
+			_, online = s.clients[n]
+		}
+		nodes = append(nodes, protocol.DeviceLayoutNode{
+			Name:     n,
+			Online:   online,
+			Active:   s.activeTarget == n,
+			IsLocal:  n == "local",
+			Monitors: mons,
+		})
+	}
+	defaults := layout.DefaultPositions(nodes)
+	for i := range nodes {
+		if pos, ok := s.cfg.Layout.Devices[nodes[i].Name]; ok {
+			nodes[i].X = pos.X
+			nodes[i].Y = pos.Y
+		} else {
+			d := defaults[nodes[i].Name]
+			nodes[i].X = d[0]
+			nodes[i].Y = d[1]
+		}
+	}
+	return protocol.LayoutState{
+		EdgeEnabled:     s.cfg.Layout.EdgeEnabled,
+		EdgeResistance:  s.cfg.Layout.EdgeResistance,
+		LocalMouseScale: 1.0,
+		Devices:         nodes,
+	}
+}
+
+func (s *Server) broadcastLayoutState() {
+	s.mu.Lock()
+	st := s.buildLayoutStateLocked()
+	list := make([]*remoteClient, 0, len(s.clients))
+	for _, rc := range s.clients {
+		list = append(list, rc)
+	}
+	s.mu.Unlock()
+	payload, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	for _, rc := range list {
+		_ = rc.send(protocol.MsgLayoutState, payload)
+	}
+	s.notifyStatus()
+}
+
+func (s *Server) broadcastClientList() {
+	list := s.GetClients()
+	payload, err := json.Marshal(list)
+	if err != nil {
+		return
+	}
+	s.mu.Lock()
+	rcs := make([]*remoteClient, 0, len(s.clients))
+	for _, rc := range s.clients {
+		rcs = append(rcs, rc)
+	}
+	s.mu.Unlock()
+	for _, rc := range rcs {
+		_ = rc.send(protocol.MsgClientList, payload)
+	}
+}
+
+func (s *Server) GetClients() []protocol.ClientStatus {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	seen := make(map[string]bool)
+	var names []string
+	add := func(n string) {
+		n = normalizeTarget(n)
+		if !seen[n] {
+			seen[n] = true
+			names = append(names, n)
+		}
+	}
+	add("local")
+	for _, t := range s.cfg.Targets {
+		add(t)
+	}
+	for n := range s.cfg.Clients {
+		add(n)
+	}
+	for n := range s.clients {
+		add(n)
+	}
+	out := make([]protocol.ClientStatus, 0, len(names))
+	for _, n := range names {
+		st := protocol.ClientStatus{
+			Name:    n,
+			Active:  s.activeTarget == n,
+			IsLocal: n == "local",
+			Online:  n == "local",
+		}
+		if entry, ok := s.cfg.Clients[n]; ok {
+			st.PinnedIP = entry.IP
+			st.Shortcut = entry.Shortcut
+		}
+		if rc, ok := s.clients[n]; ok {
+			st.Online = true
+			st.IP = rc.remoteIP
+		}
+		out = append(out, st)
+	}
+	return out
+}
+
+func (s *Server) UpdateClientConfig(upd protocol.ClientConfigUpdate) error {
+	name := normalizeTarget(upd.Name)
+	s.mu.Lock()
+	if upd.Remove && name != "local" {
+		delete(s.cfg.Clients, name)
+	} else {
+		entry := s.cfg.Clients[name]
+		entry.IP = strings.TrimSpace(upd.PinnedIP)
+		entry.Shortcut = upd.Shortcut
+		s.cfg.Clients[name] = entry
+	}
+	s.mu.Unlock()
+	s.broadcastClientList()
+	return nil
+}
+
+func (s *Server) GetLayout() protocol.LayoutState {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buildLayoutStateLocked()
+}
+
+func (s *Server) UpdateLayout(upd protocol.LayoutUpdate) error {
+	s.mu.Lock()
+	s.cfg.Layout.EdgeEnabled = upd.EdgeEnabled
+	if upd.EdgeResistance > 0 {
+		s.cfg.Layout.EdgeResistance = upd.EdgeResistance
+	}
+	if s.cfg.Layout.Devices == nil {
+		s.cfg.Layout.Devices = make(map[string]config.LayoutDevicePos)
+	}
+	for name, pos := range upd.Positions {
+		s.cfg.Layout.Devices[normalizeTarget(name)] = config.LayoutDevicePos{X: pos[0], Y: pos[1]}
+	}
+	s.mu.Unlock()
+	s.broadcastLayoutState()
+	return nil
+}
+
+func (s *Server) ToggleEdgeSwitching() bool {
+	s.mu.Lock()
+	s.cfg.Layout.EdgeEnabled = !s.cfg.Layout.EdgeEnabled
+	on := s.cfg.Layout.EdgeEnabled
+	s.mu.Unlock()
+	s.broadcastLayoutState()
+	return on
 }
 
 func (s *Server) targetOrderLocked() []string {
@@ -142,6 +400,22 @@ func (s *Server) cycleTarget() {
 	s.mu.Unlock()
 	if next != "" {
 		s.switchTarget(next)
+	}
+}
+
+func (s *Server) warpRemoteCursor(target string, x, y float64) {
+	if target == "local" {
+		C.tap_warp_cursor(C.double(x), C.double(y))
+		return
+	}
+	s.mu.Lock()
+	rc := s.clients[target]
+	s.mu.Unlock()
+	if rc == nil {
+		return
+	}
+	if payload, err := json.Marshal(protocol.WarpCursorEvent{X: x, Y: y}); err == nil {
+		_ = rc.send(protocol.MsgWarpCursor, payload)
 	}
 }
 
@@ -210,6 +484,7 @@ func (s *Server) switchTarget(target string) {
 		log.Printf("<<< [mac-server] Switching control: %s -> local (macOS)", prevTarget)
 	}
 	s.broadcastActiveTarget(target)
+	s.notifyStatus()
 }
 
 func (s *Server) broadcastActiveTarget(target string) {
@@ -241,8 +516,91 @@ func (s *Server) sendInputToActive(ev protocol.InputEvent) {
 	}
 }
 
+func (s *Server) checkLocalMacEdge(dx, dy int32, cx, cy float64) {
+	s.mu.Lock()
+	if !s.cfg.Layout.EdgeEnabled || s.grabbed || len(s.clients) == 0 || time.Since(s.lastEdgeSwitch) < 350*time.Millisecond {
+		s.mu.Unlock()
+		return
+	}
+	lw, lh := layout.BoundingBox(s.localMonitors)
+	thresh := float64(s.cfg.Layout.EdgeResistance)
+	if thresh <= 0 {
+		thresh = 35
+	}
+
+	edge := ""
+	var push float64
+	if cx <= 1 && dx < 0 {
+		edge = "left"
+		push = float64(-dx)
+	} else if cx >= float64(lw-2) && dx > 0 {
+		edge = "right"
+		push = float64(dx)
+	} else if cy <= 1 && dy < 0 {
+		edge = "top"
+		push = float64(-dy)
+	} else if cy >= float64(lh-2) && dy > 0 {
+		edge = "bottom"
+		push = float64(dy)
+	}
+	if edge == "" {
+		s.edgePushEdge = ""
+		s.edgePushAcc = 0
+		s.mu.Unlock()
+		return
+	}
+	if s.edgePushEdge != edge {
+		s.edgePushEdge = edge
+		s.edgePushAcc = 0
+	}
+	s.edgePushAcc += push
+	if s.edgePushAcc < thresh {
+		s.mu.Unlock()
+		return
+	}
+	st := s.buildLayoutStateLocked()
+	dest, ex, ey, ok := layout.FindNeighbor(st.Devices, "local", edge, cx, cy)
+	if !ok {
+		s.edgePushAcc = 0
+		s.mu.Unlock()
+		return
+	}
+	s.lastEdgeSwitch = time.Now()
+	s.edgePushEdge = ""
+	s.edgePushAcc = 0
+	s.mu.Unlock()
+
+	log.Printf("[mac-server] edge cross local (%s @ %.0f,%.0f) -> %s at (%.0f, %.0f)", edge, cx, cy, dest, ex, ey)
+	s.switchTarget(dest)
+	s.warpRemoteCursor(dest, ex, ey)
+}
+
+func (s *Server) handleClientEdgeCross(payload []byte, fromClient string) {
+	var ev protocol.EdgeCrossEvent
+	if err := json.Unmarshal(payload, &ev); err != nil {
+		return
+	}
+	s.mu.Lock()
+	if !s.cfg.Layout.EdgeEnabled || s.activeTarget != fromClient || time.Since(s.lastEdgeSwitch) < 350*time.Millisecond {
+		s.mu.Unlock()
+		return
+	}
+	st := s.buildLayoutStateLocked()
+	dest, ex, ey, ok := layout.FindNeighbor(st.Devices, fromClient, ev.Edge, ev.X, ev.Y)
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	s.lastEdgeSwitch = time.Now()
+	s.mu.Unlock()
+
+	log.Printf("[mac-server] edge cross %s (%s) -> %s at (%.0f, %.0f)", fromClient, ev.Edge, dest, ex, ey)
+	s.switchTarget(dest)
+	s.warpRemoteCursor(dest, ex, ey)
+}
+
 //export goTapEventCallback
-func goTapEventCallback(kind C.int, code C.uint16_t, value C.int32_t, dx C.int32_t, dy C.int32_t) C.bool {
+func goTapEventCallback(kind C.int, code C.uint16_t, value C.int32_t, dx C.int32_t, dy C.int32_t, cx C.double, cy C.double) C.bool {
 	activeMacServerMu.Lock()
 	s := activeMacServer
 	activeMacServerMu.Unlock()
@@ -312,6 +670,8 @@ func goTapEventCallback(kind C.int, code C.uint16_t, value C.int32_t, dx C.int32
 			if dy != 0 {
 				s.sendInputToActive(protocol.InputEvent{Type: evRel, Code: relY, Value: int32(dy)})
 			}
+		} else {
+			go s.checkLocalMacEdge(int32(dx), int32(dy), float64(cx), float64(cy))
 		}
 		return C.bool(grabbed)
 
@@ -366,7 +726,7 @@ func (s *Server) handleClient(conn net.Conn) {
 	token, clientName := protocol.DecodeAuth(f.Payload)
 	clientName = strings.ToLower(strings.TrimSpace(clientName))
 	if clientName == "" || clientName == "local" {
-		clientName = "linux"
+		clientName = "client"
 	}
 	if token != s.cfg.Token {
 		_ = protocol.WriteFrame(conn, protocol.MsgAuthErr, []byte("invalid token"))
@@ -374,6 +734,29 @@ func (s *Server) handleClient(conn net.Conn) {
 		return
 	}
 	_ = conn.SetReadDeadline(time.Time{})
+
+	// Dedicated low-latency TLS video stream socket (for Mac-to-Mac Extended Display!)
+	if clientName == "__video__" {
+		if err := protocol.WriteFrame(conn, protocol.MsgAuthOK, nil); err != nil {
+			_ = conn.Close()
+			return
+		}
+		log.Printf("[mac-server] dedicated TLS video stream connected from %s", remoteAddr)
+		defer func() {
+			_ = conn.Close()
+			log.Printf("[mac-server] dedicated TLS video stream closed (%s)", remoteAddr)
+		}()
+		br := bufio.NewReaderSize(conn, 256*1024)
+		for {
+			frame, err := protocol.ReadFrame(br)
+			if err != nil {
+				return
+			}
+			if frame.Type == protocol.MsgVideoFrame {
+				display.PushVideoFrame(frame.Payload)
+			}
+		}
+	}
 
 	rc := &remoteClient{name: clientName, remoteIP: remoteIP, conn: conn}
 	if err := rc.send(protocol.MsgAuthOK, nil); err != nil {
@@ -391,6 +774,8 @@ func (s *Server) handleClient(conn net.Conn) {
 
 	log.Printf("[mac-server] client authenticated: %q (%s)", clientName, remoteAddr)
 	_ = rc.send(protocol.MsgActiveTarget, []byte(curActive))
+	s.broadcastClientList()
+	s.broadcastLayoutState()
 
 	defer func() {
 		var wasActive bool
@@ -410,6 +795,8 @@ func (s *Server) handleClient(conn net.Conn) {
 			C.tap_set_grabbed(C.bool(false))
 			s.broadcastActiveTarget("local")
 		}
+		s.broadcastClientList()
+		s.broadcastLayoutState()
 		_ = conn.Close()
 		log.Printf("[mac-server] client disconnected: %q (%s)", clientName, remoteAddr)
 	}()
@@ -431,11 +818,44 @@ func (s *Server) handleClient(conn net.Conn) {
 		case protocol.MsgSwitchReq:
 			target := protocol.DecodeSwitchTarget(frame.Payload, clientName)
 			s.switchTarget(target)
+		case protocol.MsgMonitors:
+			var mons []protocol.MonitorRect
+			if err := json.Unmarshal(frame.Payload, &mons); err == nil && len(mons) > 0 {
+				s.mu.Lock()
+				s.clientMonitors[clientName] = layout.NormalizeMonitors(mons)
+				s.mu.Unlock()
+				s.broadcastLayoutState()
+			}
+		case protocol.MsgLayoutUpdate:
+			var upd protocol.LayoutUpdate
+			if err := json.Unmarshal(frame.Payload, &upd); err == nil {
+				_ = s.UpdateLayout(upd)
+			}
+		case protocol.MsgEdgeCross:
+			s.handleClientEdgeCross(frame.Payload, clientName)
+		case protocol.MsgClientConfig:
+			var upd protocol.ClientConfigUpdate
+			if err := json.Unmarshal(frame.Payload, &upd); err == nil {
+				_ = s.UpdateClientConfig(upd)
+			}
+		case protocol.MsgExtendStart:
+			var req protocol.ExtendStartRequest
+			if err := json.Unmarshal(frame.Payload, &req); err == nil {
+				log.Printf("[mac-server] opening macOS hardware viewer for %s (%dx%d)", clientName, req.Width, req.Height)
+				display.OpenViewer(
+					fmt.Sprintf("OwlKVM — %s Extended Display", strings.ToUpper(clientName)),
+					req.Width, req.Height,
+					func() {
+						_ = rc.send(protocol.MsgExtendStop, nil)
+					},
+				)
+			}
+		case protocol.MsgExtendStop:
+			display.CloseViewer()
+		case protocol.MsgVideoFrame:
+			display.PushVideoFrame(frame.Payload)
 		case protocol.MsgPing:
 			_ = rc.send(protocol.MsgPong, nil)
-		case protocol.MsgClientList:
-			var ignored []protocol.ClientStatus
-			_ = json.Unmarshal(frame.Payload, &ignored)
 		}
 	}
 }
@@ -446,6 +866,7 @@ func (s *Server) Run(ctx context.Context) error {
 	activeMacServerMu.Unlock()
 	defer func() {
 		C.tap_stop()
+		display.CloseViewer()
 		activeMacServerMu.Lock()
 		if activeMacServer == s {
 			activeMacServer = nil
@@ -456,7 +877,7 @@ func (s *Server) Run(ctx context.Context) error {
 	if rc := int(C.c_tap_start_bridge()); rc != 0 {
 		return fmt.Errorf("failed to create macOS CGEventTap (code %d) — grant Accessibility & Input Monitoring permissions in System Settings", rc)
 	}
-	log.Printf("[mac-server] macOS CGEventTap active (bidirectional Mac -> Linux/Pi server mode)")
+	log.Printf("[mac-server] macOS CGEventTap active (Mac-to-Mac / Mac-to-Linux Server mode)")
 
 	var ln net.Listener
 	var err error
@@ -495,10 +916,16 @@ func (s *Server) Run(ctx context.Context) error {
 	if certFP != "" {
 		log.Printf("[mac-server] TLS fingerprint: %s", certFP)
 	}
+	s.notifyStatus()
 
 	go func() {
 		<-ctx.Done()
 		_ = ln.Close()
+		s.mu.Lock()
+		for _, rc := range s.clients {
+			_ = rc.conn.Close()
+		}
+		s.mu.Unlock()
 	}()
 
 	for {

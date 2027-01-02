@@ -112,7 +112,7 @@ func newLocalWarper() *localCursorWarper {
 	setup.ID.Vendor = 0x1d6b
 	setup.ID.Product = 0x0105
 	setup.ID.Version = 1
-	copy(setup.Name[:], "LanKVM Virtual Cursor Warp")
+	copy(setup.Name[:], "OwlKVM Virtual Cursor Warp")
 
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, fd, uiDevSetup, uintptr(unsafe.Pointer(&setup)))
 	if errno != 0 {

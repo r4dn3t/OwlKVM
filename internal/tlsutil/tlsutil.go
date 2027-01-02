@@ -71,8 +71,8 @@ func EnsureServerCert(certPath, keyPath string) (tls.Certificate, string, error)
 	tmpl := &x509.Certificate{
 		SerialNumber: serial,
 		Subject: pkix.Name{
-			CommonName:   "lankvm-server",
-			Organization: []string{"lankvm"},
+			CommonName:   "owlkvm-server",
+			Organization: []string{"OwlKVM"},
 		},
 		NotBefore:             time.Now().Add(-5 * time.Minute),
 		NotAfter:              time.Now().Add(10 * 365 * 24 * time.Hour),
@@ -148,7 +148,7 @@ func ClientTLSConfig(pinnedFingerprint string, trustOnFirstUse bool, onTOFU func
 				}
 				return nil
 			}
-			return fmt.Errorf("server TLS fingerprint is not pinned (server presented %s); run `lankvm pair` or set tls.server_fingerprint", got)
+			return fmt.Errorf("server TLS fingerprint is not pinned (server presented %s); run `owlkvm pair` or set tls.server_fingerprint", got)
 		},
 	}
 }

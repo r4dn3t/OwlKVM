@@ -2,7 +2,10 @@
 
 package menubar
 
-import "lankvm/internal/protocol"
+import (
+	"lankvm/internal/config"
+	"lankvm/internal/protocol"
+)
 
 type Handlers struct {
 	OnToggleGaze    func()
@@ -12,6 +15,8 @@ type Handlers struct {
 	OnOwnerSettings func()
 	OnClients       func()
 	OnLayout        func()
+	OnProfiles      func()
+	OnSwitchProfile func(profileID string)
 	OnExtendDisplay func(device, monitor string)
 	OnStopExtend    func()
 	OnQuit          func()
@@ -25,5 +30,6 @@ func Update(barTitle, statusLine string, gazeOn, edgeOn, owlOn bool) {
 }
 func SetExtending(active bool, label string)                  {}
 func UpdateExtendTargets(devices []protocol.DeviceLayoutNode) {}
+func UpdateProfiles(st config.ProfileStore)                   {}
 func OpenWebView(url, title string)                           {}
 func Quit()                                                   {}

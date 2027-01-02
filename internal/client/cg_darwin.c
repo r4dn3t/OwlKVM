@@ -145,7 +145,7 @@ bool cg_prompt_accessibility(void) {
 
 void cg_declare_user_activity(void) {
     static IOPMAssertionID assertionID = 0;
-    IOPMAssertionDeclareUserActivity(CFSTR("lankvm remote input"), kIOPMUserActiveLocal, &assertionID);
+    IOPMAssertionDeclareUserActivity(CFSTR("OwlKVM remote input"), kIOPMUserActiveLocal, &assertionID);
 }
 
 bool cg_lock_screen(void) {

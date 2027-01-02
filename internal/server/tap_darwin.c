@@ -35,18 +35,18 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
         case kCGEventKeyDown: {
             uint16_t vk = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
             int32_t rep = (int32_t)CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat);
-            suppress = g_tap_cb(TAP_EV_KEY_DOWN, vk, rep ? 2 : 1, 0, 0);
+            suppress = g_tap_cb(TAP_EV_KEY_DOWN, vk, rep ? 2 : 1, 0, 0, 0, 0);
             break;
         }
         case kCGEventKeyUp: {
             uint16_t vk = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
-            suppress = g_tap_cb(TAP_EV_KEY_UP, vk, 0, 0, 0);
+            suppress = g_tap_cb(TAP_EV_KEY_UP, vk, 0, 0, 0, 0, 0);
             break;
         }
         case kCGEventFlagsChanged: {
             uint16_t vk = (uint16_t)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
             CGEventFlags flags = CGEventGetFlags(event);
-            suppress = g_tap_cb(TAP_EV_FLAGS, vk, (int32_t)(flags & 0xFFFFFFFF), 0, 0);
+            suppress = g_tap_cb(TAP_EV_FLAGS, vk, (int32_t)(flags & 0xFFFFFFFF), 0, 0, 0, 0);
             break;
         }
         case kCGEventMouseMoved:
@@ -55,24 +55,25 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
         case kCGEventOtherMouseDragged: {
             int32_t dx = (int32_t)CGEventGetIntegerValueField(event, kCGMouseEventDeltaX);
             int32_t dy = (int32_t)CGEventGetIntegerValueField(event, kCGMouseEventDeltaY);
+            CGPoint loc = CGEventGetLocation(event);
             if (dx != 0 || dy != 0) {
-                suppress = g_tap_cb(TAP_EV_MOUSE_MOVE, 0, 0, dx, dy);
+                suppress = g_tap_cb(TAP_EV_MOUSE_MOVE, 0, 0, dx, dy, loc.x, loc.y);
             } else {
                 suppress = atomic_load(&g_tap_grabbed);
             }
             break;
         }
         case kCGEventLeftMouseDown:
-            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, 272, 1, 0, 0);
+            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, 272, 1, 0, 0, 0, 0);
             break;
         case kCGEventLeftMouseUp:
-            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, 272, 0, 0, 0);
+            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, 272, 0, 0, 0, 0, 0);
             break;
         case kCGEventRightMouseDown:
-            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, 273, 1, 0, 0);
+            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, 273, 1, 0, 0, 0, 0);
             break;
         case kCGEventRightMouseUp:
-            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, 273, 0, 0, 0);
+            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, 273, 0, 0, 0, 0, 0);
             break;
         case kCGEventOtherMouseDown:
         case kCGEventOtherMouseUp: {
@@ -81,13 +82,13 @@ static CGEventRef tap_callback(CGEventTapProxy proxy, CGEventType type, CGEventR
             if (btn == 3) linuxBtn = 275;
             else if (btn == 4) linuxBtn = 276;
             int32_t val = (type == kCGEventOtherMouseDown) ? 1 : 0;
-            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, linuxBtn, val, 0, 0);
+            suppress = g_tap_cb(TAP_EV_MOUSE_BTN, linuxBtn, val, 0, 0, 0, 0);
             break;
         }
         case kCGEventScrollWheel: {
             int32_t dy = (int32_t)CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis1);
             int32_t dx = (int32_t)CGEventGetIntegerValueField(event, kCGScrollWheelEventDeltaAxis2);
-            suppress = g_tap_cb(TAP_EV_SCROLL, 0, 0, dx, dy);
+            suppress = g_tap_cb(TAP_EV_SCROLL, 0, 0, dx, dy, 0, 0);
             break;
         }
         default:
@@ -186,4 +187,43 @@ void tap_stop(void) {
     if (atomic_load(&g_tap_running)) {
         pthread_join(g_tap_thread, NULL);
     }
+}
+
+int tap_get_displays(tap_display_rect *out, int max_count) {
+    CGDirectDisplayID ids[16];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(16, ids, &count) != kCGErrorSuccess || count == 0) {
+        return 0;
+    }
+    CGDirectDisplayID mainID = CGMainDisplayID();
+    int n = (int)count;
+    if (n > max_count) n = max_count;
+    for (int i = 0; i < n; i++) {
+        CGRect r = CGDisplayBounds(ids[i]);
+        out[i].x = (int)r.origin.x;
+        out[i].y = (int)r.origin.y;
+        out[i].width = (int)r.size.width;
+        out[i].height = (int)r.size.height;
+        out[i].primary = (ids[i] == mainID);
+    }
+    return n;
+}
+
+void tap_warp_cursor(double norm_x, double norm_y) {
+    CGDirectDisplayID ids[16];
+    uint32_t count = 0;
+    if (CGGetActiveDisplayList(16, ids, &count) != kCGErrorSuccess || count == 0) {
+        return;
+    }
+    CGRect u = CGDisplayBounds(ids[0]);
+    for (uint32_t i = 1; i < count; i++) {
+        u = CGRectUnion(u, CGDisplayBounds(ids[i]));
+    }
+    double x = CGRectGetMinX(u) + norm_x;
+    double y = CGRectGetMinY(u) + norm_y;
+    if (x < CGRectGetMinX(u)) x = CGRectGetMinX(u);
+    if (x > CGRectGetMaxX(u) - 1) x = CGRectGetMaxX(u) - 1;
+    if (y < CGRectGetMinY(u)) y = CGRectGetMinY(u);
+    if (y > CGRectGetMaxY(u) - 1) y = CGRectGetMaxY(u) - 1;
+    CGWarpMouseCursorPosition(CGPointMake(x, y));
 }

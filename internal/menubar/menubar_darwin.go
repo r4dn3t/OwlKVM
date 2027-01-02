@@ -10,8 +10,9 @@ package menubar
 
 extern void goMenubarActionCallback(int action_id);
 extern void goMenubarExtendCallback(char *device, char *monitor);
+extern void goMenubarProfileCallback(char *profile_id);
 static void c_menubar_run_bridge(void) {
-    menubar_run(goMenubarActionCallback, goMenubarExtendCallback);
+    menubar_run(goMenubarActionCallback, goMenubarExtendCallback, goMenubarProfileCallback);
 }
 */
 import "C"
@@ -26,6 +27,7 @@ import (
 	"sync"
 	"unsafe"
 
+	"lankvm/internal/config"
 	"lankvm/internal/protocol"
 )
 
@@ -37,6 +39,8 @@ type Handlers struct {
 	OnOwnerSettings func()
 	OnClients       func()
 	OnLayout        func()
+	OnProfiles      func()
+	OnSwitchProfile func(profileID string)
 	OnExtendDisplay func(device, monitor string)
 	OnStopExtend    func()
 	OnQuit          func()
@@ -51,7 +55,7 @@ var (
 
 func launchAgentPath() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library", "LaunchAgents", "com.lankvm.app.plist")
+	return filepath.Join(home, "Library", "LaunchAgents", "com.owlkvm.app.plist")
 }
 
 func IsLaunchAtLoginEnabled() bool {
@@ -71,7 +75,7 @@ func ToggleLaunchAtLogin(binaryPath, configPath string) bool {
 <plist version="1.0">
 <dict>
   <key>Label</key>
-  <string>com.lankvm.app</string>
+  <string>com.owlkvm.app</string>
   <key>ProgramArguments</key>
   <array>
     <string>%s</string>
@@ -88,6 +92,17 @@ func ToggleLaunchAtLogin(binaryPath, configPath string) bool {
 `, binaryPath, configPath)
 	_ = os.WriteFile(plistPath, []byte(plist), 0644)
 	return true
+}
+
+//export goMenubarProfileCallback
+func goMenubarProfileCallback(profileID *C.char) {
+	mu.Lock()
+	h := handlers
+	mu.Unlock()
+	if h.OnSwitchProfile != nil {
+		id := C.GoString(profileID)
+		go h.OnSwitchProfile(id)
+	}
 }
 
 //export goMenubarExtendCallback
@@ -136,6 +151,10 @@ func goMenubarActionCallback(actionID C.int) {
 	case C.MB_ACTION_LAYOUT:
 		if h.OnLayout != nil {
 			go h.OnLayout()
+		}
+	case C.MB_ACTION_PROFILES:
+		if h.OnProfiles != nil {
+			go h.OnProfiles()
 		}
 	case C.MB_ACTION_STOP_EXTEND:
 		if h.OnStopExtend != nil {
@@ -197,6 +216,17 @@ func UpdateExtendTargets(devices []protocol.DeviceLayoutNode) {
 	cStr := C.CString(string(b))
 	defer C.free(unsafe.Pointer(cStr))
 	C.menubar_update_extend_targets(cStr)
+}
+
+// UpdateProfiles refreshes the "Switch Profile ->" submenu in the macOS menu bar.
+func UpdateProfiles(st config.ProfileStore) {
+	b, err := json.Marshal(st)
+	if err != nil {
+		return
+	}
+	cStr := C.CString(string(b))
+	defer C.free(unsafe.Pointer(cStr))
+	C.menubar_update_profiles(cStr)
 }
 
 func OpenWebView(url, title string) {

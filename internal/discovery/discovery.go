@@ -37,7 +37,7 @@ func Advertise(instanceName string, port int, fingerprint string) (*Advertiser, 
 	if strings.TrimSpace(instanceName) == "" {
 		h, err := os.Hostname()
 		if err != nil || h == "" {
-			h = "lankvm-server"
+			h = "owlkvm-server"
 		}
 		instanceName = h
 	}
@@ -149,7 +149,7 @@ func ResolveAuto(ctx context.Context, timeout time.Duration, expectedFingerprint
 		return DiscoveredServer{}, err
 	}
 	if len(servers) == 0 {
-		return DiscoveredServer{}, fmt.Errorf("no lankvm server found on LAN via mDNS (%s)", ServiceType)
+		return DiscoveredServer{}, fmt.Errorf("no OwlKVM server found on LAN via mDNS (%s)", ServiceType)
 	}
 	wantFP := tlsutil.NormalizeFingerprint(expectedFingerprint)
 	if wantFP != "" {
