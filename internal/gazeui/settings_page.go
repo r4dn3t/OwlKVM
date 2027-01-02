@@ -216,6 +216,15 @@ const macSettingsHTML = `<!doctype html>
       <div class="group">
         <div class="row">
           <div class="row-col">
+            <div class="row-label"><span class="dot dot-off" id="liveDot"></span><span id="liveTitle">Checking connection...</span></div>
+            <div class="row-sub" id="liveDetail"></div>
+          </div>
+          <span class="row-sub" id="liveIP" style="font-family:ui-monospace,SFMono-Regular,Menlo,monospace;"></span>
+        </div>
+      </div>
+      <div class="group">
+        <div class="row">
+          <div class="row-col">
             <div class="row-label">Enable OwlKVM</div>
             <div class="row-sub">Turn off for Standby mode (only OwlWatch remains active)</div>
           </div>
@@ -760,7 +769,24 @@ function escapeHtml(s) {
   return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
 }
 
+async function refreshLiveStatus() {
+  try {
+    const sys = await sysAct("status");
+    const ls = sys.live_status || {};
+    const dot = document.getElementById("liveDot");
+    dot.className = "dot " + (ls.state === "connected" ? "dot-on" : "dot-off");
+    if (ls.state === "error") dot.style.background = "var(--danger)";
+    else if (ls.state === "waiting") dot.style.background = "#ff9500";
+    else dot.style.background = "";
+    document.getElementById("liveTitle").textContent = ls.title || "Checking...";
+    document.getElementById("liveDetail").textContent = ls.detail || "";
+    document.getElementById("liveIP").textContent = ls.lan_ip ? ("LAN IP: " + ls.lan_ip) : "";
+  } catch (_) {}
+}
+
 loadProfiles();
+refreshLiveStatus();
+setInterval(refreshLiveStatus, 2000);
 </script>
 </body>
 </html>`

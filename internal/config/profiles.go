@@ -172,7 +172,11 @@ func (p Profile) ApplyToClientConfig(base ClientConfig) ClientConfig {
 	if p.DeviceName != "" {
 		cfg.Name = p.DeviceName
 	}
-	cfg.Server = strings.TrimSpace(p.ServerAddr)
+	srv := strings.TrimSpace(p.ServerAddr)
+	if srv != "" && !strings.Contains(srv, ":") {
+		srv += ":24800"
+	}
+	cfg.Server = srv
 	if cfg.Server == "" {
 		cfg.Discovery = true
 	}

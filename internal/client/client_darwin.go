@@ -67,10 +67,11 @@ type Client struct {
 
 	wmu        sync.Mutex
 	statusMu   sync.Mutex
-	onStatus   StatusFunc
-	connAddr   string
-	connUp     bool
-	activeConn     net.Conn
+	onStatus    StatusFunc
+	connAddr    string
+	connUp      bool
+	lastConnErr string
+	activeConn  net.Conn
 	videoConn      net.Conn
 	videoCh        chan []byte
 	clientList     []protocol.ClientStatus
@@ -222,6 +223,20 @@ func (c *Client) ToggleEdgeSwitching() {
 	}); err != nil {
 		log.Printf("[layout] toggle edge-switching failed: %v", err)
 	}
+}
+
+// LastError returns the most recent connection/authentication error string (empty when connected).
+func (c *Client) LastError() string {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+	return c.lastConnErr
+}
+
+// IsConnected returns whether the client is currently authenticated to a server and its address.
+func (c *Client) IsConnected() (bool, string) {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+	return c.connUp, c.connAddr
 }
 
 // IsAccessibilityTrusted returns whether macOS Accessibility permission is granted.
@@ -943,6 +958,7 @@ func (c *Client) runSession(ctx context.Context) error {
 	c.statusMu.Lock()
 	c.connUp = true
 	c.connAddr = targetAddr
+	c.lastConnErr = ""
 	c.activeConn = conn
 	c.statusMu.Unlock()
 	c.notifyStatus()
@@ -1256,6 +1272,10 @@ func (c *Client) Run(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return nil
 		}
+		c.statusMu.Lock()
+		c.lastConnErr = err.Error()
+		c.statusMu.Unlock()
+		c.notifyStatus()
 		log.Printf("disconnected (%v); reconnecting in %s...", err, backoff)
 		select {
 		case <-ctx.Done():

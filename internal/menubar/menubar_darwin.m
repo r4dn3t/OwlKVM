@@ -263,20 +263,24 @@ void menubar_update_extend_targets(const char *json_str) {
         if (![devs isKindOfClass:[NSArray class]]) return;
 
         [g_extendMenu removeAllItems];
-        if (devs.count == 0) {
+        NSMutableArray *onlineDevs = [NSMutableArray array];
+        for (NSDictionary *d in devs) {
+            if ([d[@"online"] boolValue]) {
+                [onlineDevs addObject:d];
+            }
+        }
+        if (onlineDevs.count == 0) {
             NSMenuItem *empty = [[NSMenuItem alloc] initWithTitle:@"No remote devices connected" action:nil keyEquivalent:@""];
             empty.enabled = NO;
             [g_extendMenu addItem:empty];
             return;
         }
-        for (NSDictionary *d in devs) {
+        for (NSDictionary *d in onlineDevs) {
             NSString *devName = d[@"name"] ?: @"device";
-            BOOL online = [d[@"online"] boolValue];
-            NSString *dispName = [devName isEqualToString:@"local"] ? @"LINUX" : [devName uppercaseString];
-            if (!online) dispName = [dispName stringByAppendingString:@" (offline)"];
+            NSString *dispName = [devName isEqualToString:@"local"] ? @"HOST" : [devName uppercaseString];
 
             NSMenuItem *devItem = [[NSMenuItem alloc] initWithTitle:dispName action:nil keyEquivalent:@""];
-            devItem.enabled = online;
+            devItem.enabled = YES;
             NSMenu *monMenu = [[NSMenu alloc] init];
             NSArray *mons = d[@"monitors"];
             if ([mons isKindOfClass:[NSArray class]] && mons.count > 0) {
@@ -287,7 +291,7 @@ void menubar_update_extend_targets(const char *json_str) {
                     NSString *lbl = [NSString stringWithFormat:@"%@ (%dx%d)", mName, w, h];
                     NSMenuItem *mItem = [[NSMenuItem alloc] initWithTitle:lbl action:@selector(onExtendPick:) keyEquivalent:@""];
                     mItem.target = g_delegate;
-                    mItem.enabled = online;
+                    mItem.enabled = YES;
                     mItem.representedObject = @{@"device": devName, @"monitor": mName};
                     [monMenu addItem:mItem];
                 }

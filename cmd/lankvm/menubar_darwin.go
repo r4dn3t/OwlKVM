@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -68,6 +69,7 @@ func (pr *profileRunner) startActiveLocked() error {
 	pr.stopCurrentLocked()
 	menubar.UpdateProfiles(pr.store)
 	menubar.SetExtending(false, "")
+	menubar.UpdateExtendTargets(nil)
 	menubar.SetKVMEnabled(!pr.store.KVMDisabled)
 
 	runCtx, cancel := context.WithCancel(pr.parentCtx)
@@ -104,20 +106,24 @@ func (pr *profileRunner) startActiveLocked() error {
 			if activeTarget != "local" && activeTarget != "" {
 				label = strings.ToUpper(activeTarget[:1]) + activeTarget[1:]
 			}
-			connected := 0
+			var onlineNames []string
 			var remotes []protocol.DeviceLayoutNode
 			for _, d := range devs {
-				if !d.IsLocal {
+				if !d.IsLocal && d.Online {
 					remotes = append(remotes, d)
-					if d.Online {
-						connected++
-					}
+					onlineNames = append(onlineNames, d.Name)
 				}
 			}
-			menubar.Update(" "+label, fmt.Sprintf("SERVER (%s) · %d client(s) · Active: %s", prof.Name, connected, label), false, edgeOn, false)
+			dot := "🟡"
+			detail := fmt.Sprintf("Listening on %s:24800 · 0 clients", localLANIP())
+			if len(onlineNames) > 0 {
+				dot = "🟢"
+				detail = fmt.Sprintf("Connected: %s | Active: %s", strings.Join(onlineNames, ", "), label)
+			}
+			menubar.Update(" "+label, fmt.Sprintf("%s SERVER (%s) · %s", dot, prof.Name, detail), false, edgeOn, false)
 			menubar.UpdateExtendTargets(remotes)
 		})
-		menubar.Update(" Server", fmt.Sprintf("SERVER (%s) · Listening %s", prof.Name, srvCfg.Listen), false, srvCfg.Layout.EdgeEnabled, false)
+		menubar.Update(" Server", fmt.Sprintf("🟡 SERVER (%s) · Listening %s:24800", prof.Name, localLANIP()), false, srvCfg.Layout.EdgeEnabled, false)
 		go func() {
 			defer close(done)
 			if err := srv.Run(runCtx); err != nil && runCtx.Err() == nil {
@@ -143,7 +149,13 @@ func (pr *profileRunner) startActiveLocked() error {
 	cli.SetStatusHandler(func(connected bool, serverAddr, activeTarget string, gazeOn, edgeOn, owlOn bool) {
 		a11yOK := client.IsAccessibilityTrusted()
 		if !connected {
-			menubar.Update(" …", fmt.Sprintf("CLIENT (%s) · Reconnecting...", prof.Name), gazeOn, edgeOn, owlOn)
+			errMsg := cli.LastError()
+			if errMsg != "" {
+				menubar.Update(" …", fmt.Sprintf("🔴 CLIENT (%s) · %s", prof.Name, errMsg), gazeOn, edgeOn, owlOn)
+			} else {
+				menubar.Update(" …", fmt.Sprintf("🟡 CLIENT (%s) · Connecting...", prof.Name), gazeOn, edgeOn, owlOn)
+			}
+			menubar.UpdateExtendTargets(nil)
 			return
 		}
 		label := strings.ToUpper(activeTarget[:1]) + activeTarget[1:]
@@ -154,10 +166,10 @@ func (pr *profileRunner) startActiveLocked() error {
 			menubar.Update(" ⚠️ A11y", "Grant Accessibility for OwlKVM in System Settings!", gazeOn, edgeOn, owlOn)
 			return
 		}
-		menubar.Update(" "+label, fmt.Sprintf("CLIENT (%s) · %s | Active: %s", prof.Name, serverAddr, label), gazeOn, edgeOn, owlOn)
+		menubar.Update(" "+label, fmt.Sprintf("🟢 CLIENT (%s) · %s | Active: %s", prof.Name, serverAddr, label), gazeOn, edgeOn, owlOn)
 		var remoteDevs []protocol.DeviceLayoutNode
 		for _, d := range cli.GetLayout().Devices {
-			if d.Name != cliCfg.Name && !(cliCfg.Name == "" && d.Name == "mac") {
+			if d.Online && d.Name != cliCfg.Name && !(cliCfg.Name == "" && d.Name == "mac") {
 				remoteDevs = append(remoteDevs, d)
 			}
 		}
@@ -264,6 +276,111 @@ func (pr *profileRunner) switchProfileByID(id string) {
 	if err := pr.applyStore(st); err != nil {
 		log.Printf("[profiles] switch failed: %v", err)
 	}
+}
+
+func localLANIP() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return "0.0.0.0"
+	}
+	fallback := ""
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		if strings.HasPrefix(ifc.Name, "utun") || strings.HasPrefix(ifc.Name, "awdl") || strings.HasPrefix(ifc.Name, "llw") {
+			continue
+		}
+		addrs, _ := ifc.Addrs()
+		for _, a := range addrs {
+			ipNet, ok := a.(*net.IPNet)
+			if !ok || ipNet.IP == nil {
+				continue
+			}
+			v4 := ipNet.IP.To4()
+			if v4 == nil || v4.IsLinkLocalUnicast() {
+				continue
+			}
+			if ifc.Name == "en0" {
+				return v4.String()
+			}
+			if fallback == "" {
+				fallback = v4.String()
+			}
+		}
+	}
+	if fallback != "" {
+		return fallback
+	}
+	return "127.0.0.1"
+}
+
+func (pr *profileRunner) liveStatus() map[string]any {
+	pr.mu.Lock()
+	disabled := pr.store.KVMDisabled
+	prof := pr.store.Active()
+	cli := pr.activeCli
+	srv := pr.activeSrv
+	pr.mu.Unlock()
+
+	lanIP := localLANIP()
+	if disabled {
+		return map[string]any{
+			"state":  "standby",
+			"title":  "Standby Mode (OwlKVM Disabled)",
+			"detail": "Only OwlWatch is active. Turn on Enable OwlKVM to connect.",
+			"lan_ip": lanIP,
+		}
+	}
+	if srv != nil {
+		var online []string
+		for _, c := range srv.GetClients() {
+			if !c.IsLocal && c.Online {
+				online = append(online, fmt.Sprintf("%s (%s)", c.Name, c.IP))
+			}
+		}
+		if len(online) > 0 {
+			return map[string]any{
+				"state":  "connected",
+				"title":  fmt.Sprintf("Server Active — %d Client(s) Connected", len(online)),
+				"detail": "Connected: " + strings.Join(online, ", "),
+				"lan_ip": lanIP + ":24800",
+			}
+		}
+		return map[string]any{
+			"state":  "waiting",
+			"title":  fmt.Sprintf("Server Listening (%s) — Waiting for Clients", prof.Name),
+			"detail": fmt.Sprintf("On your other Mac/PC, set Role = Client, Server = %s:24800, and paste the same Shared Secret Token.", lanIP),
+			"lan_ip": lanIP + ":24800",
+		}
+	}
+	if cli != nil {
+		up, addr := cli.IsConnected()
+		if up {
+			return map[string]any{
+				"state":  "connected",
+				"title":  fmt.Sprintf("Connected to %s", addr),
+				"detail": fmt.Sprintf("Client profile %q is online and ready.", prof.Name),
+				"lan_ip": lanIP,
+			}
+		}
+		errMsg := cli.LastError()
+		if errMsg != "" {
+			return map[string]any{
+				"state":  "error",
+				"title":  "Disconnected — Connection Failed",
+				"detail": errMsg,
+				"lan_ip": lanIP,
+			}
+		}
+		return map[string]any{
+			"state":  "waiting",
+			"title":  "Connecting to Server...",
+			"detail": fmt.Sprintf("Trying %s (profile %q)", prof.ServerAddr, prof.Name),
+			"lan_ip": lanIP,
+		}
+	}
+	return map[string]any{"state": "waiting", "title": "Initializing...", "detail": "", "lan_ip": lanIP}
 }
 
 func (pr *profileRunner) stop() {
@@ -413,6 +530,7 @@ func runMenubar(ctx context.Context, cfgPath string) {
 		}
 		return map[string]any{
 			"launch_at_login": menubar.IsLaunchAtLoginEnabled(),
+			"live_status":     pr.liveStatus(),
 		}, nil
 	})
 
